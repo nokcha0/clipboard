@@ -9,7 +9,8 @@ interface StorageAllowance {
   reportedThrough: string;
 }
 
-type BillingIssue = 'not-configured' | 'no-usage' | 'unavailable';
+type BillingIssue = 'not-configured' | 'invalid-account' | 'access-denied' | 'timed-out' |
+  'invalid-response' | 'no-usage' | 'unavailable';
 
 interface R2Charges {
   amount: number;
@@ -100,22 +101,27 @@ export function reportedR2Charges(rows: BillingUsageRow[]): R2Charges | null {
 }
 
 async function loadBillingRows(env: BillingEnv): Promise<BillingUsageRow[] | BillingIssue> {
-  const account = env.CF_BILLING_ACCOUNT_ID;
-  const token = env.CF_BILLING_API_TOKEN;
+  const account = env.CF_BILLING_ACCOUNT_ID?.trim();
+  const token = env.CF_BILLING_API_TOKEN?.trim();
   if (!account || !token) return 'not-configured';
-  if (!/^[a-f0-9]{32}$/i.test(account)) return 'unavailable';
+  if (!/^[a-f0-9]{32}$/i.test(account)) return 'invalid-account';
 
+  const signal = AbortSignal.timeout(8000);
   try {
     const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/billable-usage`, {
       headers: { Authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(8000),
+      signal,
       redirect: 'error',
     });
+    if (response.status === 401 || response.status === 403) return 'access-denied';
     if (!response.ok) return 'unavailable';
     const data = await response.json() as { success?: boolean; result?: BillingUsageRow[] };
-    if (!data?.success || !Array.isArray(data.result)) return 'unavailable';
+    if (data?.success !== true || !Array.isArray(data.result) ||
+        data.result.some(row => !row || typeof row !== 'object' || Array.isArray(row))) return 'invalid-response';
     return data.result;
-  } catch {
+  } catch (error) {
+    if (signal.aborted) return 'timed-out';
+    if (error instanceof SyntaxError) return 'invalid-response';
     return 'unavailable';
   }
 }

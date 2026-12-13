@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { loadStorageStatus, reportedR2Charges, storageAllowance } from '../worker/allowance.ts';
+import { loadStorageBilling, loadStorageStatus, reportedR2Charges, storageAllowance } from '../worker/allowance.ts';
 
 const standard = {
   ServiceFamilyName: 'R2',
@@ -54,12 +54,14 @@ test('shows total R2 charges alongside live bucket bytes and storage allowance',
   const operations = { ...storage, ServiceName: 'R2 Class B Operations', BilledCost: 0.36 };
   const unrelated = { ...storage, ServiceFamilyName: 'Workers', ServiceName: 'Workers Standard', BilledCost: 5 };
   const older = { ...storage, BillingPeriodStart: '2026-11-09T00:00:00Z', BilledCost: 10 };
-  t.mock.method(globalThis, 'fetch', async () => Response.json({
-    success: true, result: [storage, operations, unrelated, older],
-  }));
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    assert.equal(url, `https://api.cloudflare.com/client/v4/accounts/${'a'.repeat(32)}/billable-usage`);
+    assert.equal(new Headers(options.headers).get('Authorization'), 'Bearer test');
+    return Response.json({ success: true, result: [storage, operations, unrelated, older] });
+  });
   const status = await loadStorageStatus({
-    CF_BILLING_ACCOUNT_ID: 'a'.repeat(32),
-    CF_BILLING_API_TOKEN: 'test',
+    CF_BILLING_ACCOUNT_ID: ` ${'a'.repeat(32)}\n`,
+    CF_BILLING_API_TOKEN: ' test\n',
   }, {
     async list() { return { objects: [{ size: 200 }], truncated: false }; },
   });
@@ -70,4 +72,18 @@ test('shows total R2 charges alongside live bucket bytes and storage allowance',
   });
   assert.equal(reportedR2Charges([storage])?.amount, 0);
   assert.equal(reportedR2Charges([storage, { ...operations, BilledCost: undefined }]), null);
+});
+
+test('distinguishes invalid configuration, denied access, and an unexpected billing response', async (t) => {
+  const env = { CF_BILLING_ACCOUNT_ID: 'a'.repeat(32), CF_BILLING_API_TOKEN: 'test' };
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 403 }));
+  assert.deepEqual(await loadStorageBilling({ ...env, CF_BILLING_ACCOUNT_ID: 'nokcha0' }), {
+    kind: 'bucket', billing: 'invalid-account', charges: null,
+  });
+  assert.equal(fetch.mock.callCount(), 0);
+  assert.deepEqual(await loadStorageBilling(env), { kind: 'bucket', billing: 'access-denied', charges: null });
+  fetch.mock.mockImplementation(async () => Response.json({ success: true, result: [null] }));
+  assert.deepEqual(await loadStorageBilling(env), { kind: 'bucket', billing: 'invalid-response', charges: null });
+  fetch.mock.mockImplementation(async () => new Response('not JSON'));
+  assert.deepEqual(await loadStorageBilling(env), { kind: 'bucket', billing: 'invalid-response', charges: null });
 });

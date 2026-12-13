@@ -86,6 +86,14 @@ func paintStorageStatus(status js.Value) {
 		switch status.Get("billing").String() {
 		case "not-configured":
 			note = "Connect Cloudflare Billing Read. "
+		case "invalid-account":
+			note = "The Worker’s Cloudflare account ID is invalid. "
+		case "access-denied":
+			note = "Cloudflare rejected the Worker’s billing credentials. "
+		case "timed-out":
+			note = "Cloudflare billing did not respond in time. "
+		case "invalid-response":
+			note = "Cloudflare returned an unexpected billing response. "
 		case "no-usage":
 			note = "No Standard storage usage reported. "
 		default:
