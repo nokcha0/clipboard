@@ -5,23 +5,28 @@ import (
 	"time"
 )
 
-const (
-	idleTime  = 5 * time.Minute
-	fileLimit = 256 << 20
-)
+const idleTime = 5 * time.Minute
 
 type item struct {
-	ID       string `json:"id"`
-	Type     string `json:"type"`
-	Title    string `json:"title"`
-	Excerpt  string `json:"excerpt,omitempty"`
-	Size     int    `json:"size"`
-	MIME     string `json:"mime,omitempty"`
-	AssetKey string `json:"assetKey"`
-	Tier     string `json:"tier"`
-	Expires  int64  `json:"expires"`
+	ID           string `json:"id"`
+	Type         string `json:"type"`
+	Title        string `json:"title"`
+	Excerpt      string `json:"excerpt,omitempty"`
+	Size         int64  `json:"size"`
+	OriginalSize int64  `json:"originalSize,omitempty"`
+	MIME         string `json:"mime,omitempty"`
+	AssetKey     string `json:"assetKey"`
+	Tier         string `json:"tier"`
+	Expires      int64  `json:"expires"`
 	// CleanupAfter marks an upload reserved for an expiry change or retired by one.
 	CleanupAfter int64 `json:"cleanupAfter,omitempty"`
+}
+
+func (i item) contentSize() int64 {
+	if i.OriginalSize > 0 {
+		return i.OriginalSize
+	}
+	return i.Size
 }
 
 func textExcerpt(text string) string {

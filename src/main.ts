@@ -6,6 +6,7 @@ import * as attachments from './attachments.ts';
 import { createStore, readShare, type ClipboardStore } from './storage/r2.ts';
 import { bindViewLayout } from './view-layout.ts';
 import { fetchWasm, wasmBytes } from './wasm.ts';
+import { ITEM_ID_PATTERN, LARGE_UPLOAD_BYTES, MAX_ATTACHMENT_BYTES, MAX_PREVIEW_BYTES } from './transfer.ts';
 
 interface GoRuntime {
   importObject: WebAssembly.Imports;
@@ -18,14 +19,15 @@ interface ClipboardPlatform {
   openPDF: typeof import('./pdf-preview.ts').openPDF;
   vault: typeof vault;
   attachments: typeof attachments;
-  readSetting: (key: string) => string;
-  writeSetting: (key: string, value: string) => boolean;
   formatDate: (ms: number) => string;
   textBlob: (text: string) => Blob;
   typedBlob: (blob: Blob, type: string) => Blob;
   copy: (text: string) => Promise<void>;
   copyAttachment: (pending: Promise<Blob>) => Promise<void>;
-  readClipboardFiles: () => Promise<File[]>;
+  maxAttachmentBytes: number;
+  largeUploadBytes: number;
+  maxPreviewBytes: number;
+  supportsCompression: boolean;
 }
 
 declare global {
@@ -63,21 +65,15 @@ function writeSetting(key: string, value: string): boolean {
   }
 }
 
-async function readClipboardFiles(): Promise<File[]> {
-  try {
-    const items = await navigator.clipboard.read();
-    const files: File[] = [];
-    for (const item of items) {
-      const type = item.types.find((mime) => /^(image|audio|video)\//.test(mime) || mime === 'application/pdf');
-      if (!type) continue;
-      const blob = await item.getType(type);
-      const extension = type.split('/')[1].split('+')[0];
-      files.push(new File([blob], `pasted.${extension}`, { type }));
-    }
-    return files;
-  } catch {
-    throw new Error('Could not read the clipboard. Try your device’s Paste command or choose a file.');
-  }
+const deviceSetting = 'clipboard:device-id';
+const devicePattern = new RegExp(`^${ITEM_ID_PATTERN}$`);
+let localDevice = '';
+function deviceId(): string {
+  if (localDevice) return localDevice;
+  const saved = readSetting(deviceSetting);
+  localDevice = devicePattern.test(saved) ? saved : crypto.randomUUID();
+  if (localDevice !== saved) writeSetting(deviceSetting, localDevice);
+  return localDevice;
 }
 
 async function loadFrontend() {
@@ -110,7 +106,11 @@ async function start() {
   if (!frontend) return;
   bindViewLayout();
   globalThis.clipboardPlatform = {
-    store: createStore(), readShare, vault, attachments, readSetting, writeSetting, readClipboardFiles,
+    store: createStore(deviceId), readShare, vault, attachments,
+    maxAttachmentBytes: MAX_ATTACHMENT_BYTES,
+    largeUploadBytes: LARGE_UPLOAD_BYTES,
+    maxPreviewBytes: MAX_PREVIEW_BYTES,
+    supportsCompression: typeof CompressionStream === 'function' && typeof DecompressionStream === 'function',
     openPDF,
     formatDate: (ms) => dateFormat.format(ms),
     textBlob: (text) => new Blob([text]),

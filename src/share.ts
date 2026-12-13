@@ -1,5 +1,5 @@
 import { fromBase64, toBase64 } from './crypto.ts';
-import { encryptedSize, openAttachment, type AttachmentDescriptor } from './attachments.ts';
+import { attachmentContentSize, readAttachment, type AttachmentDescriptor } from './attachments.ts';
 import { ITEM_ID_PATTERN, TIER_PATTERN, type Tier } from './transfer.ts';
 
 export interface ShareItem extends AttachmentDescriptor {
@@ -21,7 +21,6 @@ interface SealedShare {
 }
 
 type PublicRequest = (path: string, proof: string) => Promise<Response>;
-type ReadParts = (size: number, get: (index: number) => Promise<Response>) => Promise<Blob>;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const linkPattern = new RegExp(`^#${TIER_PATTERN}\\.${ITEM_ID_PATTERN}\\.([A-Za-z0-9_-]{43})$`);
@@ -43,9 +42,9 @@ async function credentials({ id, tier, assetKey }: ShareIdentity) {
 
 export async function sealShare(item: ShareItem): Promise<{ sealed: SealedShare; proof: string }> {
   const { key, proof } = await credentials(item);
-  const { title, type, size, mime } = item;
+  const { title, type, size, mime, originalSize } = item;
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const data = encoder.encode(JSON.stringify({ title, type, size, mime }));
+  const data = encoder.encode(JSON.stringify({ title, type, size, mime, originalSize }));
   const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, data);
   return { sealed: { iv: toBase64(iv), ciphertext: toBase64(new Uint8Array(ciphertext)) }, proof };
 }
@@ -57,7 +56,7 @@ export function shareURL(item: ShareIdentity): string {
   return url.href;
 }
 
-export async function openShare(hash: string, request: PublicRequest, readParts: ReadParts) {
+export async function openShare(hash: string, request: PublicRequest) {
   const match = hash.match(linkPattern);
   if (!match) throw new Error('Invalid share link.');
   const [, tier, id, secret] = match;
@@ -71,23 +70,23 @@ export async function openShare(hash: string, request: PublicRequest, readParts:
     throw unavailable();
   }
   const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(iv) }, key, fromBase64(ciphertext));
-  const { title, type, size, mime } = JSON.parse(decoder.decode(data)) as Pick<ShareItem, 'title' | 'type' | 'size' | 'mime'>;
+  const { title, type, size, mime, originalSize } = JSON.parse(decoder.decode(data)) as
+    Pick<ShareItem, 'title' | 'type' | 'size' | 'mime' | 'originalSize'>;
   if (typeof title !== 'string' || (type !== 'text' && type !== 'file') || (mime !== undefined && typeof mime !== 'string')) {
     throw new Error('Invalid share link.');
   }
-  const bytes = encryptedSize(size);
+  const contentSize = attachmentContentSize(size, originalSize);
   let pending: Promise<Blob> | undefined;
   const load = () => {
     if (expires !== 0 && expires <= Date.now()) return Promise.reject(unavailable());
-    pending ??= readParts(bytes, (index) => request(`${path}/${index}`, proof))
-      .then((sealed) => openAttachment(sealed, { id, assetKey, size }))
+    pending ??= readAttachment({ id, assetKey, size, originalSize }, (index) => request(`${path}/${index}`, proof))
       .catch((error: unknown) => {
         pending = undefined;
         throw error;
       });
     return pending;
   };
-  return { title, type, mime: mime ?? '', size, expires, load };
+  return { title, type, mime: mime ?? '', size: contentSize, expires, load };
 }
 
 export function unavailable(): Error {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { sealAttachment } from '../src/attachments.ts';
+import { compressedBlob, sealAttachment } from '../src/attachments.ts';
 import { openShare, sealShare, type ShareItem } from '../src/share.ts';
 
 test('a share unlocks just its item and refuses expired metadata', async () => {
@@ -17,16 +17,36 @@ test('a share unlocks just its item and refuses expired metadata', async () => {
     assert.equal(url, `${path}/0`);
     return new Response(attachment.blob);
   };
-  const readParts = async (_size: number, get: (index: number) => Promise<Response>) => (await get(0)).blob();
   assert.doesNotMatch(JSON.stringify(sealed), /Private title|shared text/);
-  const shared = await openShare(fragment, request, readParts);
+  const shared = await openShare(fragment, request);
   assert.equal(shared.title, 'Private title');
   assert.equal(await (await shared.load()).text(), 'shared text');
 
   const other = await sealShare({ ...entry, id: crypto.randomUUID() });
   assert.notEqual(other.proof, proof);
-  await assert.rejects(openShare(fragment, async () => Response.json({ ...sealed, expires: Date.now() - 1 }), readParts), /expired/);
+  await assert.rejects(openShare(fragment, async () => Response.json({ ...sealed, expires: Date.now() - 1 })), /expired/);
   await assert.rejects(openShare(fragment.replace('1d.', '7d.'), async () => Response.json({
     ...sealed, expires: Date.now() + 10000,
-  }), readParts));
+  })));
+});
+
+test('compressed shares expose the original size and reject invalid metadata before downloading', async () => {
+  const id = crypto.randomUUID();
+  const original = new Blob(['lossless share\n'.repeat(1000)]);
+  const compressed = await compressedBlob(original, () => {});
+  const attachment = await sealAttachment(compressed, id);
+  const entry: ShareItem = {
+    id, tier: 'never', type: 'file', title: 'Compressed',
+    size: compressed.size, originalSize: original.size, assetKey: attachment.key,
+  };
+  const hash = `#never.${id}.${attachment.key.replaceAll('+', '-').replaceAll('/', '_').slice(0, -1)}`;
+  const { sealed } = await sealShare(entry);
+  const request = async (path: string) => path.endsWith('/0')
+    ? new Response(attachment.blob)
+    : Response.json({ ...sealed, expires: 0 });
+  const shared = await openShare(hash, request);
+  assert.equal(shared.size, original.size);
+  assert.equal(await (await shared.load()).text(), await original.text());
+  const invalid = await sealShare({ ...entry, originalSize: compressed.size });
+  await assert.rejects(openShare(hash, async () => Response.json({ ...invalid.sealed, expires: 0 })), /compressed attachment size/);
 });

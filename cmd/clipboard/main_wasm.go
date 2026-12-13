@@ -5,12 +5,9 @@ package main
 import (
 	"encoding/json"
 	"errors"
-	"strconv"
 	"syscall/js"
 	"time"
 )
-
-const cooldownSetting = "web-clipboard:cooldown:v1"
 
 type session struct {
 	key            js.Value
@@ -19,30 +16,34 @@ type session struct {
 	legacyExcerpts map[string]string
 }
 
+type composerDraft struct {
+	salt, title, text, tier string
+	files                   []js.Value
+	media, compress         bool
+}
+
 type app struct {
-	pin           string
-	busy          bool
-	active        *session
-	generation    uint64
-	cooldownUntil time.Time
-	lockAt        time.Time
-	waitTimer     *time.Timer
-	idleTimer     *time.Timer
-	expiryTimer   *time.Timer
-	toastTimer    *time.Timer
-	itemListeners []js.Func
-	selectedFile  js.Value
-	previewURL    string
-	previewPDF    js.Value
-	previewEntry  item
-	expiryEntry   item
-	deleteEntry   item
-	previewText   string
-	previewFile   string
-	previewFormat string
-	storageRead   uint64
-	activityRead  uint64
-	shareEntry    item
+	pendingDraft   composerDraft
+	pin            string
+	busy           bool
+	active         *session
+	generation     uint64
+	lockAt         time.Time
+	idleTimer      *time.Timer
+	expiryTimer    *time.Timer
+	itemListeners  []js.Func
+	selectedFiles  []js.Value
+	previewURL     string
+	previewPDF     js.Value
+	previewGallery *mediaGallery
+	previewEntry   item
+	expiryEntry    item
+	deleteEntry    item
+	previewText    string
+	previewFile    string
+	previewFormat  string
+	storageRead    uint64
+	activityRead   uint64
 }
 
 func main() {
@@ -50,8 +51,7 @@ func main() {
 		go showShared()
 		select {}
 	}
-	until, _ := strconv.ParseInt(platform.Call("readSetting", cooldownSetting).String(), 10, 64)
-	a := &app{cooldownUntil: time.UnixMilli(until)}
+	a := &app{}
 	a.bind()
 	a.paintPIN()
 	select {}
@@ -70,17 +70,8 @@ func stop(timer *time.Timer) {
 }
 
 func (a *app) paintPIN() {
-	wait := time.Until(a.cooldownUntil)
-	blocked := wait > 0
-	node("keypad").Set("disabled", a.busy || blocked)
-	node("continue").Set("disabled", a.busy || blocked || a.pin == "")
-	stop(a.waitTimer)
-	if blocked {
-		message("pin-message", "Try again later.", true)
-		a.waitTimer = time.AfterFunc(wait, a.paintPIN)
-	} else if node("pin-message").Get("textContent").String() == "Try again later." {
-		message("pin-message", "", false)
-	}
+	node("keypad").Set("disabled", a.busy)
+	node("continue").Set("disabled", a.busy || a.pin == "")
 }
 
 func forNodes(selector string, visit func(js.Value)) {
@@ -100,35 +91,20 @@ func (a *app) setBusy(busy bool) {
 	a.paintPIN()
 }
 
-func (a *app) notify(text string, issue bool) {
-	stop(a.toastTimer)
-	message("vault-message", text, issue)
-	if text != "" {
-		duration := 3 * time.Second
-		if issue {
-			duration = 7 * time.Second
-		}
-		a.toastTimer = time.AfterFunc(duration, func() { message("vault-message", "", false) })
-	}
-}
-
 func (a *app) run(status string, action func() error) {
 	if a.busy {
 		return
 	}
-	if status == "vault-message" {
-		a.notify("", false)
-	} else {
-		message(status, "", false)
-	}
+	message(status, "", false)
 	a.setBusy(true)
 	generation := a.generation
 	go func() {
 		if err := action(); err != nil && generation == a.generation {
 			if isError(err, "SessionExpired") {
+				if a.active != nil {
+					a.keepComposerDraft()
+				}
 				a.goToPIN("Unlock again to continue.")
-			} else if status == "vault-message" {
-				a.notify(err.Error(), true)
 			} else {
 				message(status, err.Error(), true)
 			}
@@ -153,7 +129,8 @@ func (a *app) goToPIN(text string) {
 	a.expiryEntry = item{}
 	a.clearDelete()
 	a.resetComposer()
-	a.notify("", false)
+	message("vault-message", "", false)
+	message("composer-message", "", false)
 	a.clearItems()
 	node("empty").Set("hidden", false)
 	message("pin-message", text, false)
@@ -177,16 +154,9 @@ func (a *app) continuePIN() {
 			store.Call("lock")
 			return nil
 		}
-		if isError(err, "Cooldown") {
-			wait := err.(browserError).retryAfter
-			a.cooldownUntil = time.Now().Add(time.Duration(wait) * time.Second)
-			platform.Call("writeSetting", cooldownSetting, strconv.FormatInt(a.cooldownUntil.UnixMilli(), 10))
-			return err
-		}
 		if err != nil {
 			return err
 		}
-		platform.Call("writeSetting", cooldownSetting, "")
 		seed, err := await(vault.Call("importVaultSecret", secret))
 		if err == nil {
 			err = a.open(seed, generation)
@@ -293,6 +263,7 @@ func (a *app) bind() {
 	onClick("continue", a.continuePIN)
 	listen(document, "keydown", a.keyboard)
 	listen(browser, "pagehide", func(js.Value) {
+		a.pendingDraft = composerDraft{}
 		if a.active != nil || a.busy || a.pin != "" {
 			a.goToPIN("")
 		}
@@ -314,6 +285,7 @@ func openItems(record, key js.Value) ([]item, error) {
 func (a *app) enter(s *session) {
 	s.legacyExcerpts = make(map[string]string)
 	a.active = s
+	a.restoreComposerDraft(s)
 	node("pin-view").Set("hidden", true)
 	node("vault-view").Set("hidden", false)
 	node("session-actions").Set("hidden", false)
@@ -323,7 +295,7 @@ func (a *app) enter(s *session) {
 	a.render()
 	a.touch()
 	if err := a.cleanupExpiryUploads(s); err != nil && s == a.active {
-		a.notify("Could not finish an expiry change. Refresh to retry storage cleanup.", true)
+		message("vault-message", "Could not finish an expiry change. Refresh to retry storage cleanup.", true)
 	}
 }
 

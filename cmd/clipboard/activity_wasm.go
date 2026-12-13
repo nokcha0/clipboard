@@ -11,49 +11,36 @@ import (
 func (a *app) bindActivity() {
 	dialog := node("activity-dialog")
 	bindDialog(dialog, func() {
-		a.activityRead++
 		node("activity-list").Call("replaceChildren")
-		node("activity-item").Set("textContent", "")
 		message("activity-message", "", false)
 	}, nil)
-	onClick("activity", func() { a.openActivity(item{}) })
-	listen(node("activity-kind"), "change", func(js.Value) { a.loadActivity("") })
-}
-
-func (a *app) openActivity(entry item) {
-	dialog, selector := node("activity-dialog"), node("activity-kind")
-	if a.active == nil || dialog.Get("open").Bool() {
-		return
-	}
-	filtered := entry.ID != ""
-	node("activity-heading").Set("textContent", "Activity")
-	node("activity-item").Set("hidden", !filtered)
-	selector.Set("hidden", filtered)
-	if filtered {
-		node("activity-heading").Set("textContent", "Link history")
-		node("activity-item").Set("textContent", activityItemLabel(entry))
-		selector.Set("value", "shares")
-	} else {
-		selector.Set("value", "logins")
-	}
-	showDialog(dialog)
-	a.loadActivity(entry.ID)
+	onClick("activity", func() {
+		if a.active != nil && !dialog.Get("open").Bool() {
+			showDialog(dialog)
+			a.loadActivity("")
+		}
+	})
 }
 
 func (a *app) loadActivity(linkID string) {
 	s := a.active
 	dialog := node("activity-dialog")
+	prefix := "activity"
+	if linkID != "" {
+		dialog = node("share-dialog")
+		prefix = "share-history"
+	}
 	if s == nil || !dialog.Get("open").Bool() {
 		return
 	}
-	list := node("activity-list")
-	kind := node("activity-kind").Get("value").String()
+	list := node(prefix + "-list")
+	status := prefix + "-message"
 	a.activityRead++
 	read := a.activityRead
 	list.Call("replaceChildren")
-	message("activity-message", "Loading…", false)
+	message(status, "Loading…", false)
 	go func() {
-		events, err := await(store.Call("activity", kind))
+		events, err := await(store.Call("activity", linkID))
 		if a.active != s || read != a.activityRead || !dialog.Get("open").Bool() {
 			return
 		}
@@ -62,55 +49,45 @@ func (a *app) loadActivity(linkID string) {
 			return
 		}
 		if err != nil {
-			message("activity-message", "Could not load activity. Reopen to try again.", true)
+			message(status, "Could not load history. Reopen to try again.", true)
 			return
-		}
-		titles := make(map[string]string)
-		if kind == "shares" {
-			for _, entry := range s.items {
-				titles[entry.ID] = activityItemLabel(entry)
-			}
 		}
 		rows := document.Call("createDocumentFragment")
 		count := 0
 		for i := 0; i < events.Length(); i++ {
 			event := events.Index(i)
-			title := ""
-			if kind == "shares" {
-				id := event.Get("item").String()
-				if linkID != "" && linkID != id {
+			if linkID != "" {
+				if event.Get("item").String() != linkID {
 					continue
 				}
-				title = "Link opened"
-				if linkID == "" {
-					label := titles[id]
-					if label == "" {
-						label = "Link " + id
-					}
-					title = label
-				}
+				rows.Call("append", activityRow("", event, ""))
 			} else {
-				title = loginActivityLabel(event.Get("outcome").String())
+				if event.Get("outcome").Type() != js.TypeString {
+					continue
+				}
+				outcome := event.Get("outcome").String()
+				row := activityRow(loginActivityLabel(outcome), event, loginDeviceLabel(event.Get("thisDevice")))
+				row.Get("dataset").Set("outcome", outcome)
+				rows.Call("append", row)
 			}
-			rows.Call("append", activityRow(title, event))
 			count++
 		}
 		list.Call("append", rows)
-		if count == 0 {
-			message("activity-message", "No activity recorded yet.", false)
-		} else if kind == "shares" {
-			message("activity-message", fmt.Sprintf("Recorded opens: %d", count), false)
+		if linkID != "" {
+			switch count {
+			case 0:
+				message(status, "No opens yet", false)
+			case 1:
+				message(status, "1 open", false)
+			default:
+				message(status, fmt.Sprintf("%d opens", count), false)
+			}
+		} else if count == 0 {
+			message(status, "No activity recorded yet.", false)
 		} else {
-			message("activity-message", "", false)
+			message(status, "", false)
 		}
 	}()
-}
-
-func activityItemLabel(entry item) string {
-	if strings.TrimSpace(entry.Title) != "" {
-		return entry.Title
-	}
-	return "Link " + entry.ID
 }
 
 func loginActivityLabel(outcome string) string {
@@ -121,6 +98,8 @@ func loginActivityLabel(outcome string) string {
 		return "Incorrect PIN"
 	case "locked":
 		return "Blocked by lockout"
+	case "rate-limited":
+		return "Site-wide rate limit"
 	case "invalid":
 		return "Invalid request"
 	default:
@@ -128,13 +107,30 @@ func loginActivityLabel(outcome string) string {
 	}
 }
 
-func activityRow(title string, event js.Value) js.Value {
+func loginDeviceLabel(value js.Value) string {
+	if value.Type() != js.TypeBoolean {
+		return "Device unknown"
+	}
+	if value.Bool() {
+		return "This device"
+	}
+	return "Other device"
+}
+
+func activityRow(title string, event js.Value, device string) js.Value {
 	row := element("li", "", "")
 	heading := element("div", "activity-event-heading", "")
-	heading.Call("append", element("strong", "", title),
-		element("span", "", platform.Call("formatDate", event.Get("time")).String()))
+	date := platform.Call("formatDate", event.Get("time")).String()
+	if title == "" {
+		heading.Call("append", element("strong", "", date))
+	} else {
+		heading.Call("append", element("strong", "", title), element("span", "", date))
+	}
 	details := element("p", "", "")
 	values := []string{}
+	if device != "" {
+		values = append(values, device)
+	}
 	for _, key := range []string{"ip", "browser", "location"} {
 		if value := event.Get(key).String(); value != "" {
 			values = append(values, value)

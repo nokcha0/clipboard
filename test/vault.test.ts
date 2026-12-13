@@ -4,7 +4,8 @@ import {
   createSalt, createVaultSecret, deriveVaultKey, importVaultSecret,
   InvalidCredentials, openVault, sealVault,
 } from '../src/crypto.ts';
-import { encryptedSize, openAttachment, sealAttachment } from '../src/attachments.ts';
+import { compressedBlob, encryptedSize, openAttachment, prepareAttachment, readAttachment, sealAttachment } from '../src/attachments.ts';
+import { MAX_ATTACHMENT_BYTES, MAX_PART, PART_BYTES } from '../src/transfer.ts';
 
 test('the content key opens only its own salt and revision', async () => {
   const secret = await importVaultSecret(createVaultSecret());
@@ -36,4 +37,34 @@ test('attachments use independent authenticated chunks and reject changed IDs or
   await assert.rejects(openAttachment(blob.slice(0, -1), descriptor), /incomplete/);
   const empty = await sealAttachment(new Blob(), id);
   assert.equal((await openAttachment(empty.blob, { id, size: 0, assetKey: empty.key })).size, 0);
+});
+
+test('transport splits encrypted data at the part boundary and supports sizes up to 5 GB', async () => {
+  const id = 'multipart-test';
+  const plaintext = new Blob([new Uint8Array(PART_BYTES).fill(5), 'tail']);
+  const prepared = await prepareAttachment(plaintext, id);
+  const parts: Blob[] = [];
+  for await (const part of prepared.parts) parts.push(part);
+  assert.deepEqual(parts.map(part => part.size), [PART_BYTES, 84]);
+  const descriptor = { id, size: plaintext.size, assetKey: prepared.key };
+  const opened = await readAttachment(descriptor, async index => new Response(parts[index]));
+  assert.deepEqual(await opened.arrayBuffer(), await plaintext.arrayBuffer());
+  await assert.rejects(readAttachment(descriptor, async index => new Response(parts[index].slice(1))), /incomplete/);
+  assert.equal(Math.ceil(encryptedSize(MAX_ATTACHMENT_BYTES) / PART_BYTES) - 1, MAX_PART);
+  assert.ok(MAX_PART >= 100);
+  assert.throws(() => encryptedSize(MAX_ATTACHMENT_BYTES + 1), /5 GB/);
+});
+
+test('optional compression preserves original bytes and discards results that do not save space', async () => {
+  const original = new Blob(['keep every byte\n'.repeat(1000)]);
+  const compressed = await compressedBlob(original, () => {});
+  assert.ok(compressed.size < original.size);
+  const id = 'compressed-test';
+  const { key, blob } = await sealAttachment(compressed, id);
+  const descriptor = { id, size: compressed.size, assetKey: key, originalSize: original.size };
+  const opened = await openAttachment(blob, descriptor);
+  assert.equal(await opened.text(), await original.text());
+  await assert.rejects(openAttachment(blob, { ...descriptor, originalSize: original.size - 1 }), /compressed attachment size/);
+  const tiny = new Blob(['a']);
+  assert.equal(await compressedBlob(tiny, () => {}), tiny);
 });

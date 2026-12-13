@@ -12,7 +12,7 @@ func (a *app) bindFullView() {
 	bindDialog(dialog, a.clearPreview, nil)
 	onClick("download-preview", func() {
 		if a.active != nil && !a.busy && a.previewEntry.ID != "" {
-			a.download(a.active, a.previewEntry)
+			a.download(a.active, a.previewEntry, "preview-message")
 		}
 	})
 	onClick("share-preview", func() {

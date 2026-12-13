@@ -1,5 +1,5 @@
 export type ActivityKind = 'logins' | 'shares';
-export type LoginOutcome = 'success' | 'incorrect' | 'locked' | 'invalid' | 'error';
+export type LoginOutcome = 'success' | 'incorrect' | 'locked' | 'rate-limited' | 'invalid' | 'error';
 
 export interface ActivityVisit {
   ip: string;
@@ -8,5 +8,5 @@ export interface ActivityVisit {
 }
 
 export type ActivityEvent = ActivityVisit & { time: number } & (
-  { outcome: LoginOutcome; item?: never } | { item: string; outcome?: never }
+  { outcome: LoginOutcome; item?: never; thisDevice?: boolean | null } | { item: string; outcome?: never; thisDevice?: never }
 );

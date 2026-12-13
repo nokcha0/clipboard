@@ -1,6 +1,6 @@
 export function bindViewLayout(): void {
   const preview = document.getElementById('preview-dialog');
-  const heading = preview?.querySelector('.dialog-heading');
+  const heading = preview?.querySelector('.preview-header');
   if (preview && heading) {
     const observer = new ResizeObserver(([entry]) => {
       preview.style.setProperty('--preview-header-height', `${entry.contentRect.height}px`);

@@ -1,21 +1,14 @@
 import type { VaultPayload, VaultRecord } from '../crypto.ts';
-import { MAX_PART, PART_BYTES, type Tier } from '../transfer.ts';
+import type { Tier } from '../transfer.ts';
+import { readAttachment, type AttachmentDescriptor } from '../attachments.ts';
 import { openShare, sealShare, shareURL, unavailable, type ShareItem } from '../share.ts';
 import type { StorageBilling, StorageStatus } from '../../worker/allowance.ts';
-import type { ActivityEvent, ActivityKind } from '../activity.ts';
+import type { ActivityEvent } from '../activity.ts';
 
 const origin = (import.meta.env.VITE_CLIPBOARD_API ?? '').trim().replace(/\/$/, '');
 
 class ConflictError extends Error {
   name = 'ConflictError';
-}
-
-async function readParts(size: number, get: (index: number) => Promise<Response>): Promise<Blob> {
-  const count = Math.ceil(size / PART_BYTES);
-  if (count < 1 || count > MAX_PART + 1) throw new Error('Invalid attachment size.');
-  const parts: BlobPart[] = [];
-  for (let i = 0; i < count; i += 1) parts.push(await (await get(i)).blob());
-  return new Blob(parts);
 }
 
 export function readShare(hash: string) {
@@ -28,7 +21,7 @@ export function readShare(hash: string) {
     if (response.status === 404) throw unavailable();
     if (!response.ok) throw new Error('Could not load the shared item.');
     return response;
-  }, readParts);
+  });
 }
 
 class SessionExpiredError extends Error {
@@ -38,13 +31,10 @@ class SessionExpiredError extends Error {
   }
 }
 
-class CooldownError extends Error {
-  name = 'Cooldown';
-  readonly retryAfter: number;
-  constructor(retryAfter: number) {
-    super('Try again later.');
-    this.retryAfter = retryAfter;
-  }
+function retryMessage(seconds: number): string {
+  if (!Number.isSafeInteger(seconds) || seconds < 1) return 'Try again later.';
+  const wait = seconds < 60 ? `${seconds}s` : `${Math.ceil(seconds / 60)} min`;
+  return `Try again in ${wait}.`;
 }
 
 interface Session {
@@ -58,18 +48,20 @@ export interface ClipboardStore {
   load(): Promise<VaultRecord | null>;
   storageBilling(): Promise<StorageBilling>;
   storageStatus(): Promise<StorageStatus>;
-  activity(kind: ActivityKind): Promise<ActivityEvent[]>;
+  activity(linkId: string): Promise<ActivityEvent[]>;
   save(revision: number, payload: VaultPayload): Promise<void>;
   putAttachment(
-    id: string, tier: Tier, blob: Blob, expiry: number, progress: (percent: number) => void,
+    id: string, tier: Tier, parts: AsyncIterable<Blob>, size: number, expiry: number, progress: (percent: number) => void,
   ): Promise<void>;
-  getAttachment(id: string, tier: Tier, size: number): Promise<Blob>;
+  getAttachment(tier: Tier, attachment: AttachmentDescriptor, onPart: () => void): Promise<Blob>;
   deleteAttachment(id: string, tier: Tier): Promise<void>;
+  revokeShare(id: string, tier: Tier): Promise<void>;
   createShare(item: ShareItem): Promise<string>;
 }
 
-export function createStore(): ClipboardStore {
+export function createStore(deviceId: () => string): ClipboardStore {
   let token: string | undefined;
+  let transfers = new AbortController();
 
   function request(path: string, options: RequestInit = {}): Promise<Response> {
     const headers = new Headers(options.headers);
@@ -97,17 +89,19 @@ export function createStore(): ClipboardStore {
 
   return {
     async unlock(pin: string): Promise<string> {
-      const response = await send('/unlock', 'POST', { pin });
+      const response = await send('/unlock', 'POST', { pin, deviceId: deviceId() });
       if (response.status === 401) throw new Error('Incorrect PIN.');
       if (response.status === 429) {
         const { retryAfter } = await response.json() as { retryAfter: number };
-        throw new CooldownError(retryAfter);
+        throw new Error(retryMessage(retryAfter));
       }
       const session = await (await check(response)).json() as Session;
       token = session.token;
       return session.secret;
     },
     lock(): void {
+      transfers.abort();
+      transfers = new AbortController();
       if (!token) return;
       void request('/logout', { method: 'POST', keepalive: true }).catch(() => {});
       token = undefined;
@@ -124,29 +118,49 @@ export function createStore(): ClipboardStore {
       const response = await check(await request('/storage-status?summary=1'));
       return await response.json() as StorageBilling;
     },
-    async activity(kind: ActivityKind): Promise<ActivityEvent[]> {
-      return await (await check(await request(`/activity?kind=${kind}`))).json() as ActivityEvent[];
+    async activity(linkId: string): Promise<ActivityEvent[]> {
+      const response = linkId
+        ? await request(`/activity?kind=shares&link=${encodeURIComponent(linkId)}`)
+        : await request('/activity?kind=logins', { headers: { 'X-Clipboard-Device': deviceId() } });
+      return await (await check(response)).json() as ActivityEvent[];
     },
     async save(revision: number, payload: VaultPayload): Promise<void> {
       await check(await send('/vault', 'PUT', { revision, payload }));
     },
     async putAttachment(
-      id: string, tier: Tier, blob: Blob, expiry: number, progress: (percent: number) => void,
+      id: string, tier: Tier, parts: AsyncIterable<Blob>, size: number, expiry: number, progress: (percent: number) => void,
     ): Promise<void> {
-      for (let start = 0, i = 0; start < blob.size; start += PART_BYTES, i += 1) {
-        const end = Math.min(start + PART_BYTES, blob.size);
-        const response = await request(`${item(tier, id)}/${i}?expires=${expiry}`, {
-          method: 'PUT', body: blob.slice(start, end),
+      let index = 0;
+      let uploaded = 0;
+      const { signal } = transfers;
+      for await (const part of parts) {
+        signal.throwIfAborted();
+        const response = await request(`${item(tier, id)}/${index}?expires=${expiry}`, {
+          method: 'PUT', body: part, signal,
         });
         await check(response);
-        progress(Math.round(100 * end / blob.size));
+        index += 1;
+        uploaded += part.size;
+        progress(Math.floor(100 * uploaded / size));
       }
+      if (uploaded !== size) throw new Error('The upload was incomplete. Try again.');
     },
-    getAttachment(id: string, tier: Tier, size: number): Promise<Blob> {
-      return readParts(size, async (index) => check(await request(`${item(tier, id)}/${index}`)));
+    getAttachment(tier: Tier, attachment: AttachmentDescriptor, onPart: () => void): Promise<Blob> {
+      const { signal } = transfers;
+      return readAttachment(attachment, async (index) => {
+        signal.throwIfAborted();
+        return check(await request(`${item(tier, attachment.id)}/${index}`, { signal }));
+      }, onPart);
     },
     async deleteAttachment(id: string, tier: Tier): Promise<void> {
       await check(await request(item(tier, id), { method: 'DELETE' }));
+    },
+    async revokeShare(id: string, tier: Tier): Promise<void> {
+      const response = await request(`${item(tier, id)}/share`, { method: 'DELETE' });
+      if (response.status === 404 || response.status === 405) {
+        throw new Error('Update the Clipboard Worker before deleting this item.');
+      }
+      await check(response);
     },
     async createShare(entry: ShareItem): Promise<string> {
       const { sealed, proof } = await sealShare(entry);

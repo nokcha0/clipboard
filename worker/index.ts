@@ -1,17 +1,21 @@
-import { ITEM_ID_PATTERN, MAX_PART, PART_BYTES, RETENTION_DAYS, TIER_PATTERN, type Tier } from '../src/transfer.ts';
+import { ITEM_ID_PATTERN, MAX_ENCRYPTED_ATTACHMENT_BYTES, MAX_PART, PART_BYTES, RETENTION_DAYS, TIER_PATTERN, type Tier } from '../src/transfer.ts';
 import { PINGate, type GateEnv } from './gate.ts';
 import { loadStorageBilling, loadStorageStatus, type BillingEnv } from './allowance.ts';
-import { activityVisit } from './activity.ts';
-import type { ActivityEvent, ActivityKind, LoginOutcome } from '../src/activity.ts';
+import { activityVisit, type ActivityRecord } from './activity.ts';
+import { pinNetwork } from './pin-limits.ts';
+import type { ActivityKind, LoginOutcome } from '../src/activity.ts';
 
 export { PINGate };
 
 const INDEX = 'vault/index.json';
 const MAX_INDEX_BYTES = 4_200_000;
-const PART_PATH = new RegExp(`^/api/items/${TIER_PATTERN}/${ITEM_ID_PATTERN}(?:/([0-9]{1,2}|share))?$`);
-const SHARE_PATH = new RegExp(`^/api/share/${TIER_PATTERN}/${ITEM_ID_PATTERN}(?:/([0-9]{1,2}))?$`);
+const PART_PATH = new RegExp(`^/api/items/${TIER_PATTERN}/${ITEM_ID_PATTERN}(?:/([0-9]{1,3}|share))?$`);
+const SHARE_PATH = new RegExp(`^/api/share/${TIER_PATTERN}/${ITEM_ID_PATTERN}(?:/([0-9]{1,3}))?$`);
 const SHARE_RECORD = 'share.json';
+const REVOCATION = 'revoked';
 const SHARE_PROOF = /^[a-f0-9]{64}$/;
+const ACTIVITY_ID = new RegExp(`^${ITEM_ID_PATTERN}$`);
+const DEVICE_HEADER = 'X-Clipboard-Device';
 
 interface Env extends GateEnv, BillingEnv {
   BUCKET: R2Bucket;
@@ -133,8 +137,8 @@ async function attachment(bucket: R2Bucket, key: string, tier: Tier): Promise<Re
   return new Response(object.body, { headers: { 'Content-Type': 'application/octet-stream' } });
 }
 
-async function proofHash(proof: string): Promise<string> {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(proof));
+async function sha256Hex(value: string): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
@@ -145,11 +149,12 @@ async function createShare(request: Request, bucket: R2Bucket, prefix: string, t
       || typeof ciphertext !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(ciphertext)
       || typeof proof !== 'string' || !SHARE_PROOF.test(proof)) throw new RequestError(400);
   const expires = currentExpiry(await bucket.head(prefix + '0'), tier);
-  if (expires === undefined) return new Response(null, { status: 404 });
+  if (expires === undefined || await bucket.head(prefix + REVOCATION)) return new Response(null, { status: 404 });
   await bucket.put(prefix + SHARE_RECORD, JSON.stringify({ iv, ciphertext, expires }), {
-    customMetadata: { expires: String(expires), proofHash: await proofHash(proof) },
+    customMetadata: { expires: String(expires), proofHash: await sha256Hex(proof) },
   });
-  return new Response(null, { status: 204 });
+  // A concurrent revocation takes precedence even if the share record was written last.
+  return new Response(null, { status: await bucket.head(prefix + REVOCATION) ? 404 : 204 });
 }
 
 async function publicShare(request: Request, bucket: R2Bucket, match: RegExpMatchArray): Promise<Response> {
@@ -159,18 +164,24 @@ async function publicShare(request: Request, bucket: R2Bucket, match: RegExpMatc
   if (!proof || (part !== undefined && !validPart(part))) return new Response(null, { status: 404 });
   const tier = tierValue as Tier;
   const prefix = `uploads/${tier}/${id}/`;
-  const digest = await proofHash(proof);
+  const digest = await sha256Hex(proof);
   if (part !== undefined) {
     const record = await bucket.head(prefix + SHARE_RECORD);
     if (record?.customMetadata?.proofHash !== digest || currentExpiry(record, tier) === undefined) {
       return new Response(null, { status: 404 });
     }
-    return attachment(bucket, prefix + part, tier);
+    const response = await attachment(bucket, prefix + part, tier);
+    if (response.ok && await bucket.head(prefix + REVOCATION)) {
+      await response.body?.cancel();
+      return new Response(null, { status: 404 });
+    }
+    return response;
   }
   const record = await bucket.get(prefix + SHARE_RECORD);
   if (!record) return new Response(null, { status: 404 });
   if (record.customMetadata?.proofHash !== digest || currentExpiry(record, tier) === undefined
-      || currentExpiry(await bucket.head(prefix + '0'), tier) === undefined) {
+      || currentExpiry(await bucket.head(prefix + '0'), tier) === undefined
+      || await bucket.head(prefix + REVOCATION)) {
     await record.body.cancel();
     return new Response(null, { status: 404 });
   }
@@ -183,7 +194,12 @@ async function item(
   const [, tierValue, id, part] = match;
   const tier = tierValue as Tier;
   const prefix = `uploads/${tier}/${id}/`;
+  if (request.method === 'DELETE' && part === 'share') {
+    await bucket.put(prefix + REVOCATION, '');
+    return new Response(null, { status: 204 });
+  }
   if (request.method === 'DELETE' && part === undefined) {
+    await bucket.put(prefix + REVOCATION, '');
     const keys = Array.from({ length: MAX_PART + 1 }, (_, i) => `${prefix}${i}`);
     await bucket.delete([...keys, prefix + SHARE_RECORD]);
     return new Response(null, { status: 204 });
@@ -205,16 +221,26 @@ async function item(
     if (!Number.isSafeInteger(requested) || requested <= now) throw new RequestError(400);
     expires = Math.min(requested, now + RETENTION_DAYS[tier] * 86_400_000);
   }
-  const body = await boundedBody(request, PART_BYTES);
+  const upperBound = Math.min(PART_BYTES, MAX_ENCRYPTED_ATTACHMENT_BYTES - Number(part) * PART_BYTES);
+  const body = await boundedBody(request, upperBound);
   if (body.size === 0) throw new RequestError(400);
+  if (await bucket.head(prefix + REVOCATION)) return new Response(null, { status: 404 });
   await bucket.put(key, body, { customMetadata: { expires: String(expires) } });
+  if (await bucket.head(prefix + REVOCATION)) {
+    await bucket.delete(key);
+    return new Response(null, { status: 404 });
+  }
   return new Response(null, { status: 204 });
 }
 
-function recordActivity(ctx: ExecutionContext, env: Env, kind: ActivityKind, event: ActivityEvent): void {
+function recordActivity(ctx: ExecutionContext, env: Env, kind: ActivityKind, event: ActivityRecord): void {
   ctx.waitUntil(env.PIN_GATE.getByName(`activity:${kind}`).appendActivity(event).catch(() => {
     console.error(`Could not record Clipboard ${kind} activity.`);
   }));
+}
+
+async function deviceFingerprint(id: unknown): Promise<string | undefined> {
+  return typeof id === 'string' && ACTIVITY_ID.test(id) ? sha256Hex(`clipboard/device/v1/${id}`) : undefined;
 }
 
 async function route(request: Request, env: Env, url: URL, ctx: ExecutionContext): Promise<Response> {
@@ -231,16 +257,21 @@ async function route(request: Request, env: Env, url: URL, ctx: ExecutionContext
   if (url.pathname === '/api/unlock' && request.method === 'POST') {
     let outcome: LoginOutcome = 'error';
     const time = Date.now();
+    let deviceHash: string | undefined;
     try {
-      const { pin } = (await jsonBody(request, 256) ?? {}) as { pin?: unknown };
-      const { status, outcome: result, ...body } = await gate.unlock(pin);
+      const { pin, deviceId } = (await jsonBody(request, 256) ?? {}) as { pin?: unknown; deviceId?: unknown };
+      deviceHash = await deviceFingerprint(deviceId);
+      // Take the edge's client address only; never accept a forwarded address from the caller.
+      const network = pinNetwork(request.headers.get('CF-Connecting-IP'));
+      const { status, outcome: result, ...body } = await gate.unlock(pin, network);
       outcome = result;
-      return Response.json(body, { status });
+      const headers = status === 429 ? { 'Retry-After': String(body.retryAfter) } : undefined;
+      return Response.json(body, { status, headers });
     } catch (error) {
       if (error instanceof RequestError) outcome = 'invalid';
       throw error;
     } finally {
-      recordActivity(ctx, env, 'logins', { time, outcome, ...activityVisit(request) });
+      recordActivity(ctx, env, 'logins', { time, outcome, deviceHash, ...activityVisit(request) });
     }
   }
 
@@ -253,8 +284,22 @@ async function route(request: Request, env: Env, url: URL, ctx: ExecutionContext
   if (url.pathname === '/api/vault') return index(request, env.BUCKET);
   if (url.pathname === '/api/activity' && request.method === 'GET') {
     const kind = url.searchParams.get('kind');
-    if (kind !== 'logins' && kind !== 'shares') throw new RequestError(400);
-    return Response.json(await env.PIN_GATE.getByName(`activity:${kind}`).listActivity());
+    if (kind === 'shares') {
+      const link = url.searchParams.get('link');
+      if (!link || !ACTIVITY_ID.test(link)) throw new RequestError(400);
+      const events = await env.PIN_GATE.getByName('activity:shares').listActivity();
+      return Response.json(events.filter(event => event.item === link));
+    }
+    if (kind === 'logins') {
+      const [events, currentDevice] = await Promise.all([
+        env.PIN_GATE.getByName('activity:logins').listActivity(),
+        deviceFingerprint(request.headers.get(DEVICE_HEADER)),
+      ]);
+      return Response.json(events.map(({ deviceHash, ...event }) => ({
+        ...event, thisDevice: currentDevice && deviceHash ? currentDevice === deviceHash : null,
+      })));
+    }
+    throw new RequestError(400);
   }
   if (url.pathname === '/api/storage-status' && request.method === 'GET') {
     if (url.searchParams.get('summary') === '1') return Response.json(await loadStorageBilling(env));
@@ -291,7 +336,7 @@ export default {
     if (origin) {
       response.headers.set('Access-Control-Allow-Origin', origin);
       response.headers.set('Access-Control-Allow-Methods', 'GET, PUT, POST, DELETE, OPTIONS');
-      response.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+      response.headers.set('Access-Control-Allow-Headers', `Authorization, Content-Type, ${DEVICE_HEADER}`);
     }
     return response;
   },

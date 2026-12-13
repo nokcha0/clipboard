@@ -76,7 +76,10 @@ func newItem(kind, title, tier string) item {
 }
 
 func (a *app) saveItem(s *session, entry item, blob js.Value) (bool, error) {
-	entry, err := a.uploadItem(s, entry, blob, "vault-message")
+	if entry.Type == "file" {
+		return a.saveFile(s, entry, blob)
+	}
+	entry, err := a.uploadItem(s, entry, blob, "composer-message")
 	if err != nil || s != a.active {
 		return false, err
 	}
@@ -85,37 +88,74 @@ func (a *app) saveItem(s *session, entry item, blob js.Value) (bool, error) {
 	})
 }
 
+func (a *app) saveFile(s *session, entry item, blob js.Value) (bool, error) {
+	reserved := uploadReservation(entry)
+	staged, err := a.update(s, func(items []item) ([]item, error) {
+		return append(items, reserved), nil
+	})
+	if !staged {
+		return false, err
+	}
+	entry, err = a.uploadItem(s, entry, blob, "composer-message")
+	if err == nil && s == a.active {
+		var saved bool
+		saved, err = a.update(s, func(items []item) ([]item, error) {
+			index := slices.Index(items, reserved)
+			if index < 0 || time.Now().UnixMilli() >= reserved.CleanupAfter {
+				return nil, errors.New("the upload reservation expired; try again")
+			}
+			items = slices.Delete(items, index, index+1)
+			return append([]item{entry}, items...), nil
+		})
+		if saved {
+			return true, nil
+		}
+	}
+	a.discardReservation(s, reserved, err)
+	return false, err
+}
+
 func (a *app) uploadItem(s *session, entry item, blob js.Value, status string) (item, error) {
 	message(status, "Encrypting…", false)
-	sealed, err := await(asset.Call("sealAttachment", blob, entry.ID))
+	sealed, err := await(asset.Call("prepareAttachment", blob, entry.ID))
 	if err != nil || s != a.active {
 		return item{}, err
 	}
 	entry.AssetKey = sealed.Get("key").String()
-	progress := js.FuncOf(func(_ js.Value, args []js.Value) any {
-		if s == a.active {
-			message(status, fmt.Sprintf("Uploading… %d%%", args[0].Int()), false)
-		}
-		return nil
-	})
+	progress := a.transferProgress(s, status, "Uploading")
 	defer progress.Release()
-	_, err = await(store.Call("putAttachment", entry.ID, entry.Tier, sealed.Get("blob"), float64(entry.Expires), progress))
+	size := asset.Call("encryptedSize", float64(entry.Size))
+	_, err = await(store.Call("putAttachment", entry.ID, entry.Tier, sealed.Get("parts"), size, float64(entry.Expires), progress))
 	if err != nil && s == a.active && !isError(err, "SessionExpired") {
 		_, _ = await(store.Call("deleteAttachment", entry.ID, entry.Tier))
 	}
 	return entry, err
 }
 
+func (a *app) transferProgress(s *session, status, action string) js.Func {
+	return js.FuncOf(func(_ js.Value, args []js.Value) any {
+		if s == a.active {
+			a.touch()
+			if s == a.active {
+				message(status, fmt.Sprintf("%s… %d%%", action, args[0].Int()), false)
+			}
+		}
+		return nil
+	})
+}
+
 func (a *app) loadAttachment(s *session, entry item) (js.Value, error) {
 	if s != a.active || entry.expired(time.Now().UnixMilli()) {
 		return undefined, errors.New("this attachment has expired or the vault is locked")
 	}
-	size := asset.Call("encryptedSize", entry.Size)
-	blob, err := await(store.Call("getAttachment", entry.ID, entry.Tier, size))
-	if err != nil {
-		return undefined, err
-	}
-	decoded, err := await(asset.Call("openAttachment", blob, jsJSON(entry)))
+	onPart := js.FuncOf(func(js.Value, []js.Value) any {
+		if s == a.active {
+			a.touch()
+		}
+		return nil
+	})
+	defer onPart.Release()
+	decoded, err := await(store.Call("getAttachment", entry.Tier, jsJSON(entry), onPart))
 	if s != a.active || entry.expired(time.Now().UnixMilli()) {
 		return undefined, errors.New("this attachment has expired or the vault is locked")
 	}
@@ -228,7 +268,7 @@ func (a *app) fillLegacyExcerpts(s *session, rows []legacyRow) {
 	}
 }
 
-func (a *app) itemButton(label, icon, title string, click func()) js.Value {
+func iconButton(label, icon string) js.Value {
 	button := element("button", "icon-button", "")
 	const namespace = "http://www.w3.org/2000/svg"
 	svg := document.Call("createElementNS", namespace, "svg")
@@ -238,8 +278,14 @@ func (a *app) itemButton(label, icon, title string, click func()) js.Value {
 	svg.Call("append", use)
 	button.Call("append", svg)
 	button.Set("type", "button")
-	button.Set("disabled", a.busy)
 	button.Set("title", label)
+	button.Call("setAttribute", "aria-label", label)
+	return button
+}
+
+func (a *app) itemButton(label, icon, title string, click func()) js.Value {
+	button := iconButton(label, icon)
+	button.Set("disabled", a.busy)
 	button.Call("setAttribute", "aria-label", label+" "+title)
 	button.Get("classList").Call("toggle", "delete-button", icon == "delete")
 	a.itemListeners = append(a.itemListeners, listen(button, "click", func(js.Value) { click() }))
@@ -315,13 +361,17 @@ func (a *app) renderItem(entry item) js.Value {
 
 	description := expiryLabel(entry.Expires)
 	if entry.Type == "file" {
-		description = formatSize(int64(entry.Size)) + " · " + description
+		description = formatSize(entry.Size) + " · " + description
 	}
 	row.Call("append", element("p", "file-meta", description))
 
 	actions := element("div", "item-actions", "")
 	if entry.Type == "file" {
-		actions.Call("append", a.itemButton("Download", "download", title, func() { a.download(s, entry) }))
+		label := "Download"
+		if entry.MIME == bundleMIME {
+			label = "Download ZIP"
+		}
+		actions.Call("append", a.itemButton(label, "download", title, func() { a.download(s, entry, "vault-message") }))
 	} else {
 		actions.Call("append", a.itemButton("Copy", "copy", title, func() { a.copyItem(s, entry) }))
 	}
@@ -341,26 +391,31 @@ func (a *app) copyItem(s *session, entry item) {
 		pending := platform.Call("copyAttachment", promise(func() (js.Value, error) { return a.loadAttachment(s, entry) }))
 		_, err := await(pending)
 		if err == nil && s == a.active {
-			a.notify("Copied.", false)
+			message("vault-message", "Copied.", false)
 		}
 		return err
 	})
 }
 
-func (a *app) download(s *session, entry item) {
-	a.run("vault-message", func() error {
+func (a *app) download(s *session, entry item, status string) {
+	a.run(status, func() error {
+		message(status, "Downloading…", false)
 		blob, err := a.loadAttachment(s, entry)
 		if err != nil || s != a.active {
 			return err
 		}
-		downloadBlob(blob, entry.Title, entry.Type)
-		a.notify("Download started.", false)
+		downloadBlob(blob, entry.Title, entry.Type, entry.MIME)
+		message(status, "", false)
 		return nil
 	})
 }
 
 func (a *app) clearPreview() {
 	target := node("preview-content")
+	if a.previewGallery != nil {
+		a.previewGallery.close()
+		a.previewGallery = nil
+	}
 	if !a.previewPDF.IsUndefined() {
 		a.previewPDF.Call("close")
 		a.previewPDF = undefined
@@ -394,6 +449,13 @@ func (a *app) preview(s *session, entry item) {
 	target := node("preview-content")
 	a.clearPreview()
 	a.previewEntry = entry
+	group := entry.Type == "file" && entry.MIME == bundleMIME
+	downloadLabel := "Download"
+	if group {
+		downloadLabel = "Download ZIP"
+	}
+	node("download-preview").Set("title", downloadLabel)
+	node("download-preview").Call("setAttribute", "aria-label", downloadLabel)
 	node("download-preview").Set("hidden", entry.Type != "file")
 	node("download-preview").Set("disabled", false)
 	title := entry.Title
@@ -403,13 +465,18 @@ func (a *app) preview(s *session, entry item) {
 	heading := node("preview-heading")
 	heading.Set("textContent", title)
 	heading.Set("title", title)
+	if entry.contentSize() > int64(platform.Get("maxPreviewBytes").Float()) {
+		showDialog(dialog)
+		target.Call("append", element("p", "file-view-note", formatSize(entry.contentSize())+" · Download to open"))
+		return
+	}
 	tag := ""
 	format := "plain"
 	pdf := entry.Type == "file" && isPDF(entry.Title, entry.MIME)
 	if entry.Type == "file" {
 		tag = previewTag(entry.MIME)
 		format = ""
-		if !pdf && tag == "" && entry.Size <= textViewLimit {
+		if !group && !pdf && tag == "" && entry.contentSize() <= textViewLimit {
 			format = fileTextFormat(entry.Title, entry.MIME)
 			a.previewFile = entry.Title
 		}
@@ -419,8 +486,8 @@ func (a *app) preview(s *session, entry item) {
 		node("copy-preview").Set("hidden", false)
 	}
 	showDialog(dialog)
-	if !pdf && format == "" && tag == "" {
-		target.Call("append", element("p", "file-view-note", formatSize(int64(entry.Size))+" · Download to open"))
+	if !group && !pdf && format == "" && tag == "" {
+		target.Call("append", element("p", "file-view-note", formatSize(entry.contentSize())+" · Download to open"))
 		return
 	}
 	a.run("preview-message", func() error {
@@ -428,6 +495,15 @@ func (a *app) preview(s *session, entry item) {
 		blob, err := a.loadAttachment(s, entry)
 		if err != nil || s != a.active || !dialog.Get("open").Bool() {
 			return err
+		}
+		if group {
+			files, err := readBundle(blob)
+			if err != nil || s != a.active || !dialog.Get("open").Bool() {
+				return err
+			}
+			a.previewGallery = newGallery(files, target)
+			message("preview-message", "", false)
+			return nil
 		}
 		if pdf {
 			viewer, err := await(platform.Call("openPDF", blob, target))
@@ -478,25 +554,4 @@ func viewMedia(tag, title, mime string, blob js.Value) (js.Value, string) {
 	url := browser.Get("URL").Call("createObjectURL", platform.Call("typedBlob", blob, mime)).String()
 	media.Set("src", url)
 	return media, url
-}
-
-func downloadBlob(blob js.Value, title, kind string) {
-	link := element("a", "", "")
-	url := browser.Get("URL").Call("createObjectURL", platform.Call("typedBlob", blob, "application/octet-stream"))
-	link.Set("href", url)
-	name := strings.NewReplacer("/", "_", "\\", "_").Replace(title)
-	if kind == "text" {
-		if name == "" {
-			name = "clipboard"
-		}
-		if !strings.HasSuffix(strings.ToLower(name), ".txt") {
-			name += ".txt"
-		}
-	}
-	if name == "" {
-		name = "clipboard-download"
-	}
-	link.Set("download", name)
-	link.Call("click")
-	time.AfterFunc(time.Second, func() { browser.Get("URL").Call("revokeObjectURL", url) })
 }

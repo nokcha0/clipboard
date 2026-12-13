@@ -11,6 +11,11 @@ import (
 
 const retiredUpload = 1
 
+func uploadReservation(entry item) item {
+	// Wait until the upload session has expired before collecting an abandoned reservation.
+	return item{ID: entry.ID, Tier: entry.Tier, CleanupAfter: time.Now().Add(2 * time.Hour).UnixMilli()}
+}
+
 func (a *app) bindExpiry() {
 	dialog := node("expiry-dialog")
 	bindDialog(dialog, func() {
@@ -41,10 +46,10 @@ func (a *app) bindExpiry() {
 			dialog.Call("close")
 			node("saved").Call("focus", map[string]any{"preventScroll": true})
 			if cleanupErr != nil {
-				a.notify("Expiry saved. The old link may still work until storage cleanup finishes. Refresh to retry.", true)
+				message("vault-message", "Expiry saved. The old link may still work until storage cleanup finishes. Refresh to retry.", true)
 				return nil
 			}
-			a.notify("Expiry updated.", false)
+			message("vault-message", "Expiry updated.", false)
 			return nil
 		})
 	})
@@ -66,16 +71,18 @@ func (a *app) changeExpiry(s *session, original item, tier string) (bool, error)
 		return false, errors.New("choose a valid expiry")
 	}
 	message("expiry-message", "Opening item…", false)
-	blob, err := a.loadAttachment(s, original)
+	// Keep the stored compression and re-encrypt the same bytes under the new ID.
+	stored := original
+	stored.OriginalSize = 0
+	blob, err := a.loadAttachment(s, stored)
 	if err != nil || s != a.active {
 		return false, err
 	}
 
 	replacement := newItem(original.Type, original.Title, tier)
 	replacement.Excerpt, replacement.Size, replacement.MIME = original.Excerpt, original.Size, original.MIME
-	// Reserve a unique destination before uploading. Abandoned reservations
-	// become cleanable after the authenticated upload session has expired.
-	reserved := item{ID: replacement.ID, Tier: tier, CleanupAfter: time.Now().Add(2 * time.Hour).UnixMilli()}
+	replacement.OriginalSize = original.OriginalSize
+	reserved := uploadReservation(replacement)
 	itemChanged := errors.New("the item expired or changed elsewhere; refresh and try again")
 	staged, err := a.update(s, func(items []item) ([]item, error) {
 		if !slices.Contains(items, original) {
@@ -104,6 +111,11 @@ func (a *app) changeExpiry(s *session, original item, tier string) (bool, error)
 			return true, nil
 		}
 	}
+	a.discardReservation(s, reserved, err)
+	return false, err
+}
+
+func (a *app) discardReservation(s *session, reserved item, err error) {
 	// Only retire the destination if it is still reserved. A successful save
 	// whose response was lost has already replaced the reservation.
 	if s == a.active && !isError(err, "SessionExpired") {
@@ -111,7 +123,6 @@ func (a *app) changeExpiry(s *session, original item, tier string) (bool, error)
 			_ = a.cleanupExpiryUploads(s)
 		}
 	}
-	return false, err
 }
 
 func (a *app) retireExpiryUpload(s *session, upload item) (bool, error) {

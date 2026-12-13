@@ -1,5 +1,7 @@
 import type { ActivityEvent, ActivityVisit } from '../src/activity.ts';
 
+export type ActivityRecord = ActivityEvent & { deviceHash?: string };
+
 export const ACTIVITY_LIMIT = 200;
 const RETENTION = 30 * 86_400_000;
 
@@ -38,7 +40,7 @@ export class ActivityLog {
     )`);
   }
 
-  async append(event: ActivityEvent): Promise<void> {
+  async append(event: ActivityRecord): Promise<void> {
     this.storage.transactionSync(() => {
       this.sql.exec('INSERT INTO activity(time, event) VALUES (?, ?)', event.time, JSON.stringify(event));
       this.sql.exec('DELETE FROM activity WHERE id <= (SELECT id FROM activity ORDER BY id DESC LIMIT 1 OFFSET ?)', ACTIVITY_LIMIT);
@@ -48,10 +50,10 @@ export class ActivityLog {
     if (alarm === null || expires < alarm) await this.storage.setAlarm(expires);
   }
 
-  list(): ActivityEvent[] {
+  list(): ActivityRecord[] {
     return this.sql.exec<{ event: string }>(
       'SELECT event FROM activity WHERE time > ? ORDER BY time DESC, id DESC LIMIT ?', Date.now() - RETENTION, ACTIVITY_LIMIT,
-    ).toArray().map(({ event }) => JSON.parse(event) as ActivityEvent);
+    ).toArray().map(({ event }) => JSON.parse(event) as ActivityRecord);
   }
 
   async purge(): Promise<void> {

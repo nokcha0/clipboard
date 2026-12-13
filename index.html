@@ -12,13 +12,15 @@
   <body>
     <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <symbol id="i-clipboard" viewBox="0 0 24 24"><path d="M9 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3"/><rect x="8" y="2" width="8" height="5" rx="1.5"/><path d="M8 12h8m-8 4h5"/></symbol>
-      <symbol id="i-status" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8 12h4l4-5"/></symbol>
       <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 2.5 7M3 5v6h6m3-4v5l3 2"/></symbol>
       <symbol id="i-backspace" viewBox="0 0 24 24"><path d="M21 5H9l-6 7 6 7h12V5Z"/><path d="m12 9 6 6m0-6-6 6"/></symbol>
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6m2-11v5h-5"/></symbol>
       <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="11" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.8-1.2M12 16v2"/></symbol>
       <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
       <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+      <symbol id="i-previous" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
       <symbol id="i-media" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.5"/><path d="m3 17 5-4 4 3 4-5 5 5"/></symbol>
       <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6h14M5 10h14M5 14h14M5 18h9"/></symbol>
       <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
@@ -35,9 +37,8 @@
           Clipboard
         </h1>
         <div class="header-actions" id="session-actions" hidden>
-          <p class="storage-summary" id="storage-left" role="status" aria-label="Free R2 storage left this month" title="Free R2 storage left this month, in GB-months">— GB-mo left</p>
+          <button type="button" class="storage-summary" id="storage-status" title="Storage &amp; billing" aria-haspopup="dialog" aria-controls="status-dialog" aria-labelledby="storage-left"><span id="storage-left" aria-live="polite">— GB-mo left</span></button>
           <button type="button" class="icon-button" id="refresh" aria-label="Refresh" title="Refresh"><svg><use href="#i-refresh"/></svg></button>
-          <button type="button" class="icon-button" id="storage-status" aria-label="Status" title="Status" aria-haspopup="dialog"><svg><use href="#i-status"/></svg></button>
           <button type="button" class="icon-button" id="activity" aria-label="Activity" title="Activity" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-history"/></svg></button>
         </div>
       </header>
@@ -74,17 +75,24 @@
                 </label>
               </div>
               <fieldset class="form-stack" id="media-composer" data-busy>
-                <button type="button" class="dropzone" id="choose-file" aria-label="Choose file"><svg aria-hidden="true"><use href="#i-upload"/></svg><span>Choose file<span class="drag-copy"> or drop it here</span></span></button>
-                <input id="file" type="file" hidden />
+                <button type="button" class="dropzone" id="choose-file" aria-label="Choose files"><svg aria-hidden="true"><use href="#i-upload"/></svg><span>Choose files<span class="drag-copy"> or drop them here</span></span></button>
+                <input id="file" type="file" multiple hidden />
                 <div class="file-selection" id="file-selection" hidden>
                   <div class="file-details" role="status">
                     <span id="file-name"></span>
                     <span id="file-size"></span>
                   </div>
-                  <button type="button" class="icon-button" id="clear-file" aria-label="Cancel file selection" title="Cancel file selection" disabled><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+                  <div class="selection-actions">
+                    <button type="button" class="icon-button" id="add-files" aria-label="Add files" title="Add files"><svg aria-hidden="true"><use href="#i-plus"/></svg></button>
+                    <button type="button" class="icon-button" id="clear-file" aria-label="Cancel file selection" title="Cancel file selection" disabled><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+                  </div>
+                  <ul id="selected-files" aria-label="Selected files" hidden></ul>
                 </div>
+                <label class="compress-option" id="compress-option" hidden>
+                  <input type="checkbox" id="compress-upload" checked /> <span>Lossless compression</span>
+                </label>
                 <div class="upload-actions">
-                  <button type="button" class="secondary" id="paste-file">Paste from clipboard</button>
+                  <div id="native-paste" class="native-paste" role="textbox" aria-label="Paste files from clipboard" aria-description="Use your paste shortcut or touch and hold, then choose Paste." contenteditable="true" inputmode="none" spellcheck="false"></div>
                   <button type="button" class="primary upload-button" id="upload-file" disabled>Upload</button>
                 </div>
               </fieldset>
@@ -95,16 +103,25 @@
                   <div class="upload-actions"><button type="submit" class="primary upload-button" id="upload-text" aria-label="Upload text" disabled>Upload</button></div>
                 </fieldset>
               </form>
+              <p class="message inline-message" id="composer-message" role="status"></p>
             </div>
           </section>
 
           <section id="saved" aria-label="Saved clipboard items" tabindex="-1">
+            <p class="message inline-message" id="vault-message" role="status"></p>
             <div class="panel empty" id="empty">
               <p>Nothing saved.</p>
             </div>
             <ul class="items" id="items" aria-label="Saved items"></ul>
           </section>
-          <p class="message toast" id="vault-message" role="status"></p>
+          <dialog class="large-upload-dialog" id="large-upload-dialog" aria-labelledby="large-upload-heading" aria-describedby="large-upload-note">
+            <h2 id="large-upload-heading">Large upload</h2>
+            <p class="field-note" id="large-upload-note">This upload exceeds 500 MB. It may take a while, so keep this tab open.</p>
+            <div class="composer-actions dialog-footer">
+              <form method="dialog"><button class="secondary" id="cancel-large-upload">Cancel</button></form>
+              <button type="button" class="primary" id="confirm-large-upload">Upload</button>
+            </div>
+          </dialog>
           <dialog class="delete-dialog" id="delete-dialog" aria-labelledby="delete-heading" aria-describedby="delete-item-name">
             <h2 id="delete-heading">Delete item?</h2>
             <p class="file-meta" id="delete-item-name"></p>
@@ -155,48 +172,50 @@
             </section>
           </dialog>
           <dialog class="preview-dialog" id="preview-dialog" aria-labelledby="preview-heading">
-            <div class="dialog-heading">
-              <h2 id="preview-heading">Full view</h2>
-              <div class="dialog-actions">
-                <select id="text-format" aria-label="Text format" hidden>
-                  <option value="auto" id="auto-format">Auto</option>
-                  <option value="plain">Plain text</option>
-                  <option value="markdown">Markdown</option>
-                  <option value="code">Code</option>
-                </select>
-                <div class="preview-item-actions">
-                  <button type="button" class="icon-button" id="download-preview" aria-label="Download" title="Download" disabled hidden><svg aria-hidden="true"><use href="#i-download"/></svg></button>
-                  <button type="button" class="icon-button" id="copy-preview" aria-label="Copy text" title="Copy text" disabled hidden><svg aria-hidden="true"><use href="#i-copy"/></svg></button>
-                  <button type="button" class="icon-button" id="share-preview" aria-label="Share link" title="Share link"><svg aria-hidden="true"><use href="#i-share"/></svg></button>
-                  <button type="button" class="icon-button" id="change-expiry-preview" aria-label="Change expiry" title="Change expiry"><svg aria-hidden="true"><use href="#i-clock"/></svg></button>
-                  <button type="button" class="icon-button" id="delete-preview" aria-label="Delete" title="Delete"><svg aria-hidden="true"><use href="#i-delete"/></svg></button>
+            <div class="preview-header">
+              <div class="dialog-heading">
+                <h2 id="preview-heading">Full view</h2>
+                <div class="dialog-actions">
+                  <select id="text-format" aria-label="Text format" hidden>
+                    <option value="auto" id="auto-format">Auto</option>
+                    <option value="plain">Plain text</option>
+                    <option value="markdown">Markdown</option>
+                    <option value="code">Code</option>
+                  </select>
+                  <div class="preview-item-actions">
+                    <button type="button" class="icon-button" id="download-preview" aria-label="Download" title="Download" disabled hidden><svg aria-hidden="true"><use href="#i-download"/></svg></button>
+                    <button type="button" class="icon-button" id="copy-preview" aria-label="Copy text" title="Copy text" disabled hidden><svg aria-hidden="true"><use href="#i-copy"/></svg></button>
+                    <button type="button" class="icon-button" id="share-preview" aria-label="Share link" title="Share link"><svg aria-hidden="true"><use href="#i-share"/></svg></button>
+                    <button type="button" class="icon-button" id="change-expiry-preview" aria-label="Change expiry" title="Change expiry"><svg aria-hidden="true"><use href="#i-clock"/></svg></button>
+                    <button type="button" class="icon-button" id="delete-preview" aria-label="Delete" title="Delete"><svg aria-hidden="true"><use href="#i-delete"/></svg></button>
+                  </div>
                 </div>
               </div>
+              <p class="message inline-message" id="preview-message" role="status"></p>
             </div>
             <div id="preview-content"></div>
-            <p class="message" id="preview-message" role="status"></p>
           </dialog>
           <dialog id="share-dialog" aria-labelledby="share-heading">
             <h2 id="share-heading">Share link</h2>
-            <input id="share-url" type="text" aria-label="Share link" readonly />
-            <div class="share-controls">
-              <p class="file-meta" id="share-expiry"></p>
-              <div class="dialog-actions">
-                <button type="button" class="icon-button" id="share-history" aria-label="Link history" title="Link history" aria-haspopup="dialog"><svg aria-hidden="true"><use href="#i-history"/></svg></button>
-                <button type="button" class="secondary" id="copy-share" disabled>Copy link</button>
-              </div>
+            <div class="share-link-field">
+              <input id="share-url" type="text" aria-label="Share link" readonly />
+              <button type="button" class="icon-button" id="copy-share" aria-label="Copy link" title="Copy link" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg></button>
             </div>
-            <p class="message" id="share-message" role="status"></p>
+            <div class="share-link-meta">
+              <p id="share-access">Anyone with the link</p>
+              <p class="message inline-message" id="share-message" role="status"></p>
+              <p id="share-expiry"></p>
+            </div>
+            <section class="share-history" aria-labelledby="share-history-heading">
+              <div class="share-history-heading">
+                <h3 id="share-history-heading">Link history</h3>
+                <p class="message" id="share-history-message" role="status"></p>
+              </div>
+              <ol class="activity-list" id="share-history-list" aria-label="Recent link opens" tabindex="0"></ol>
+            </section>
           </dialog>
           <dialog id="activity-dialog" class="activity-dialog" aria-labelledby="activity-heading">
-            <div class="dialog-heading">
-              <h2 id="activity-heading">Activity</h2>
-              <select id="activity-kind" aria-label="Activity type">
-                <option value="logins">PIN attempts</option>
-                <option value="shares">Shared links</option>
-              </select>
-            </div>
-            <p class="file-meta" id="activity-item" hidden></p>
+            <h2 id="activity-heading">PIN attempts</h2>
             <p class="file-meta">Up to 200 recent events over 30 days.</p>
             <p class="message" id="activity-message" role="status"></p>
             <ol class="activity-list" id="activity-list" aria-label="Recent activity"></ol>

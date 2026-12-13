@@ -17,27 +17,31 @@ func (a *app) bindDelete() {
 		}
 		a.run("delete-message", func() error {
 			message("delete-message", "Deleting…", false)
+			if _, err := await(store.Call("revokeShare", entry.ID, entry.Tier)); err != nil || s != a.active {
+				return err
+			}
 			saved, err := a.update(s, func(items []item) ([]item, error) {
 				index := slices.Index(items, entry)
 				if index < 0 {
 					return nil, errors.New("the item expired or changed elsewhere; refresh and try again")
 				}
-				return slices.Delete(items, index, index+1), nil
+				items[index] = item{ID: entry.ID, Tier: entry.Tier, CleanupAfter: retiredUpload}
+				return items, nil
 			})
 			if !saved {
 				return err
 			}
 
-			_, err = await(store.Call("deleteAttachment", entry.ID, entry.Tier))
+			err = a.cleanupExpiryUploads(s)
 			if s != a.active {
 				return nil
 			}
 			delete(s.legacyExcerpts, entry.ID)
 			dialog.Call("close")
 			if err != nil {
-				a.notify("Item removed, but storage cleanup failed.", true)
+				message("vault-message", "Share revoked. Refresh to retry storage cleanup.", true)
 			} else {
-				a.notify("Deleted.", false)
+				message("vault-message", "Deleted.", false)
 			}
 			return nil
 		})

@@ -40,9 +40,8 @@ func listen(node js.Value, name string, handle func(event js.Value)) js.Func {
 }
 
 type browserError struct {
-	name       string
-	text       string
-	retryAfter int
+	name string
+	text string
 }
 
 func (e browserError) Error() string { return e.text }
@@ -65,11 +64,7 @@ func await(promise js.Value) (js.Value, error) {
 	})
 	fail := js.FuncOf(func(_ js.Value, args []js.Value) any {
 		e := args[0]
-		err := browserError{name: e.Get("name").String(), text: e.Get("message").String()}
-		if seconds := e.Get("retryAfter"); seconds.Type() == js.TypeNumber {
-			err.retryAfter = seconds.Int()
-		}
-		done <- result{err: err}
+		done <- result{err: browserError{name: e.Get("name").String(), text: e.Get("message").String()}}
 		return nil
 	})
 	defer ok.Release()

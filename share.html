@@ -10,6 +10,11 @@
     <script src="/clipboard-startup.js"></script>
   </head>
   <body>
+    <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="i-previous" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></symbol>
+      <symbol id="i-next" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    </svg>
     <main id="share-view" class="shell shared-page">
       <article class="panel shared-item">
         <div class="share-controls">
@@ -25,17 +30,17 @@
         <div id="shared-content" class="shared-content" hidden></div>
         <footer class="shared-footer">
           <div id="shared-actions" class="share-controls" hidden>
-            <button type="button" class="icon-button shared-action primary" id="shared-download" aria-label="Download">
+            <button type="button" class="shared-action primary" id="shared-download">
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
-              <span class="shared-action-label" aria-hidden="true">Download</span>
+              <span id="shared-download-label">Download</span>
             </button>
-            <button type="button" class="icon-button shared-action" id="shared-copy-text" aria-label="Copy text" hidden>
+            <button type="button" class="secondary shared-action" id="shared-copy-text" hidden>
               <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
-              <span class="shared-action-label" aria-hidden="true">Copy text</span>
+              <span>Copy text</span>
             </button>
-            <button type="button" class="icon-button shared-action" id="shared-copy-link" aria-label="Copy link">
+            <button type="button" class="secondary shared-action" id="shared-copy-link">
               <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M10 13a4 4 0 0 0 6 .5l3-3a4 4 0 1 0-5.7-5.7l-1.7 1.7m.4 4.5a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7"/></svg>
-              <span class="shared-action-label" aria-hidden="true">Copy link</span>
+              <span>Copy link</span>
             </button>
             <select class="shared-format" id="shared-text-format" aria-label="Text format" hidden>
               <option value="auto" id="shared-auto-format">Auto</option>
@@ -47,7 +52,6 @@
           <p class="message" id="shared-message" role="status">Loading…</p>
           <button class="secondary" type="button" id="reload-clipboard" hidden>Reload</button>
         </footer>
-        <p class="share-activity-note" id="share-activity-note" hidden>Opens log IP, browser and approximate location.</p>
       </article>
     </main>
     <script type="module" src="/src/main.ts"></script>

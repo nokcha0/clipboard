@@ -12,9 +12,11 @@ func clearShare() {
 	node("copy-share").Set("disabled", true)
 	node("share-expiry").Set("textContent", "")
 	message("share-message", "", false)
+	node("share-history-list").Call("replaceChildren")
+	message("share-history-message", "", false)
 }
 
-func copyShareValue(value, status string, visible func() bool, copied func()) {
+func copyShareValue(value, status string, visible func() bool) {
 	pending := platform.Call("copy", value)
 	go func() {
 		_, err := await(pending)
@@ -25,38 +27,18 @@ func copyShareValue(value, status string, visible func() bool, copied func()) {
 			message(status, "Could not copy.", true)
 		} else {
 			message(status, "Copied.", false)
-			if copied != nil {
-				copied()
-			}
 		}
 	}()
 }
 
 func (a *app) bindShare() {
 	dialog := node("share-dialog")
-	bindDialog(dialog, func() {
-		clearShare()
-		a.shareEntry = item{}
-	}, nil)
-	onClick("share-history", func() {
-		if a.shareEntry.ID != "" {
-			a.openActivity(a.shareEntry)
-		}
-	})
+	bindDialog(dialog, clearShare, nil)
 	onClick("copy-share", func() {
 		input := node("share-url")
 		link := input.Get("value").String()
 		copyShareValue(link, "share-message", func() bool {
 			return dialog.Get("open").Bool() && input.Get("value").String() == link
-		}, func() {
-			if !browser.Call("matchMedia", "(prefers-reduced-motion: reduce)").Get("matches").Bool() {
-				node("copy-share").Call("animate", jsJSON([]map[string]string{
-					{"transform": "scale(1)"},
-					{"transform": "scale(0.94)"},
-					{"transform": "scale(1.04)"},
-					{"transform": "scale(1)"},
-				}), 280)
-			}
 		})
 	})
 }
@@ -64,16 +46,16 @@ func (a *app) bindShare() {
 func (a *app) share(s *session, entry item) {
 	dialog := node("share-dialog")
 	clearShare()
-	a.shareEntry = entry
 	node("share-expiry").Set("textContent", expiryLabel(entry.Expires))
 	showDialog(dialog)
+	a.loadActivity(entry.ID)
 	a.run("share-message", func() error {
 		message("share-message", "Creating link…", false)
 		link, err := await(store.Call("createShare", jsJSON(entry)))
 		if err == nil && s == a.active && dialog.Get("open").Bool() {
 			node("share-url").Set("value", link.String())
 			node("copy-share").Set("disabled", false)
-			message("share-message", "Anyone with this link can open this item.", false)
+			message("share-message", "", false)
 		}
 		return err
 	})
@@ -102,13 +84,17 @@ func showShared() {
 	active := true
 	mediaURL := ""
 	pdfViewer := undefined
+	var gallery *mediaGallery
 	checkExpiry := func() bool {
 		if active && expires != 0 && expires <= time.Now().UnixMilli() {
 			active = false
+			if gallery != nil {
+				gallery.close()
+				gallery = nil
+			}
 			content.Call("replaceChildren")
 			content.Set("hidden", true)
 			actions.Set("hidden", true)
-			node("share-activity-note").Set("hidden", true)
 			node("shared-title").Set("hidden", true)
 			node("shared-expiry").Set("textContent", "Expired")
 			message("shared-message", "This link expired or is no longer available.", true)
@@ -134,9 +120,12 @@ func showShared() {
 	}
 	listen(document, "visibilitychange", func(js.Value) { checkExpiry() })
 	actions.Set("hidden", false)
-	node("share-activity-note").Set("hidden", false)
 
 	download := node("shared-download")
+	group := kind == "file" && mime == bundleMIME
+	if group {
+		node("shared-download-label").Set("textContent", "Download ZIP")
+	}
 	onClick("shared-download", func() {
 		if !checkExpiry() {
 			return
@@ -153,27 +142,31 @@ func showShared() {
 				message("shared-message", err.Error(), true)
 				return
 			}
-			downloadBlob(blob, title, kind)
+			downloadBlob(blob, title, kind, mime)
 			message("shared-message", "", false)
 		}()
 	})
 	onClick("shared-copy-link", func() {
 		if checkExpiry() {
-			copyShareValue(location.Get("href").String(), "shared-message", checkExpiry, nil)
+			copyShareValue(location.Get("href").String(), "shared-message", checkExpiry)
 		}
 	})
 
 	tag := previewTag(mime)
 	pdf := kind == "file" && isPDF(title, mime)
 	size := int64(shared.Get("size").Float())
+	if size > int64(platform.Get("maxPreviewBytes").Float()) {
+		message("shared-message", formatSize(size)+" · Download to open", false)
+		return
+	}
 	format, filename := "", ""
 	if kind == "text" {
 		format = "plain"
-	} else if !pdf && tag == "" && size <= textViewLimit {
+	} else if !group && !pdf && tag == "" && size <= textViewLimit {
 		filename = title
 		format = fileTextFormat(filename, mime)
 	}
-	if !pdf && format == "" && tag == "" {
+	if !group && !pdf && format == "" && tag == "" {
 		message("shared-message", formatSize(size), false)
 		return
 	}
@@ -185,7 +178,17 @@ func showShared() {
 		message("shared-message", err.Error(), true)
 		return
 	}
-	if pdf {
+	if group {
+		files, err := readBundle(blob)
+		if !checkExpiry() {
+			return
+		}
+		if err != nil {
+			message("shared-message", err.Error(), true)
+			return
+		}
+		gallery = newGallery(files, content)
+	} else if pdf {
 		viewer, err := await(platform.Call("openPDF", blob, content))
 		if !checkExpiry() {
 			if err == nil {
@@ -231,7 +234,7 @@ func showShared() {
 		node("shared-copy-text").Set("hidden", false)
 		onClick("shared-copy-text", func() {
 			if checkExpiry() {
-				copyShareValue(body, "shared-message", checkExpiry, nil)
+				copyShareValue(body, "shared-message", checkExpiry)
 			}
 		})
 	} else {

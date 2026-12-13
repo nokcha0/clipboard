@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
-import { ActivityLog } from './activity.ts';
-import type { ActivityEvent, LoginOutcome } from '../src/activity.ts';
+import { ActivityLog, type ActivityRecord } from './activity.ts';
+import { PINLimits } from './pin-limits.ts';
+import type { LoginOutcome } from '../src/activity.ts';
 
 const encoder = new TextEncoder();
 const AUTH = 'auth-v3';
@@ -10,6 +11,7 @@ const SESSION_TOKEN = /^[a-f0-9]{64}$/;
 const IS_PIN = /^[0-9]{1,32}$/;
 const INITIAL_PIN = /^[0-9]{6,32}$/;
 const PIN_CONTEXT = 'web-clipboard/pin/v1';
+const PIN_LIMIT_CONTEXT = 'web-clipboard/pin-network/v1';
 const WRAP_CONTEXT = 'web-clipboard/pin-wrap/v1';
 const WRAP_DATA = 'web-clipboard/pin-wrap-data/v1';
 
@@ -43,8 +45,6 @@ interface Session {
 interface GateState {
   verifier: ArrayBuffer;
   wrap?: Wrap;
-  failures: number;
-  until: number;
   sessions: Session[];
 }
 
@@ -63,6 +63,7 @@ export interface UnlockResult {
 
 export class PINGate extends DurableObject<GateEnv> {
   private activity?: ActivityLog;
+  private pinLimits?: PINLimits;
   private hmac: Promise<CryptoKey> | undefined;
   private hkdf: Promise<CryptoKey> | undefined;
 
@@ -148,29 +149,26 @@ export class PINGate extends DurableObject<GateEnv> {
     const wrap = await this.sealContentKey(
       contentKey, base64(crypto.getRandomValues(new Uint8Array(32))),
     );
-    const state: GateState = { verifier, wrap, failures: 0, until: 0, sessions: [] };
+    const state: GateState = { verifier, wrap, sessions: [] };
     await this.ctx.storage.put(AUTH, state);
     return state;
   }
 
-  async unlock(pin: unknown): Promise<UnlockResult> {
+  async unlock(pin: unknown, network: string): Promise<UnlockResult> {
     if (typeof pin !== 'string' || !IS_PIN.test(pin)) return { status: 401, outcome: 'invalid' };
     return this.ctx.blockConcurrencyWhile(async () => {
-      const state = await this.state();
+      const key = await this.key();
+      const networkKey = hex(await crypto.subtle.sign('HMAC', key, encoder.encode(`${PIN_LIMIT_CONTEXT}/${network}`)));
+      const limits = this.pinLimits ??= new PINLimits(this.ctx.storage);
       const now = Date.now();
-      if (state.until > now) {
-        return { status: 429, outcome: 'locked', retryAfter: Math.ceil((state.until - now) / 1000) };
-      }
+      const attempt = limits.reserve(networkKey, now);
+      if ('retryAfter' in attempt) return { status: 429, ...attempt };
+      const state = await this.state();
       const valid = await crypto.subtle.verify(
-        'HMAC', await this.key(), state.verifier, encoder.encode(`${PIN_CONTEXT}/${pin}`),
+        'HMAC', key, state.verifier, encoder.encode(`${PIN_CONTEXT}/${pin}`),
       );
       if (!valid) {
-        state.failures += 1;
-        const retryAfter = state.failures < 2
-          ? 0
-          : Math.min(900, 30 * 2 ** Math.min(5, state.failures - 2));
-        state.until = now + retryAfter * 1000;
-        await this.ctx.storage.put(AUTH, state);
+        const retryAfter = limits.fail(networkKey, attempt.failures, now);
         return { status: retryAfter ? 429 : 401, outcome: 'incorrect', retryAfter };
       }
 
@@ -180,9 +178,8 @@ export class PINGate extends DurableObject<GateEnv> {
         .filter(({ expires }) => expires > now)
         .slice(-(MAX_SESSIONS - 1));
       state.sessions.push({ hash: await this.hash(token), expires: now + SESSION_MS });
-      state.failures = 0;
-      state.until = 0;
       await this.ctx.storage.put(AUTH, state);
+      limits.clear(networkKey);
       return { status: 200, outcome: 'success', token, secret: `clip1_${base64url(contentKey)}` };
     });
   }
@@ -191,11 +188,11 @@ export class PINGate extends DurableObject<GateEnv> {
     return this.activity ??= new ActivityLog(this.ctx.storage);
   }
 
-  appendActivity(event: ActivityEvent): Promise<void> {
+  appendActivity(event: ActivityRecord): Promise<void> {
     return this.ctx.blockConcurrencyWhile(() => this.activityLog().append(event));
   }
 
-  listActivity(): ActivityEvent[] {
+  listActivity(): ActivityRecord[] {
     return this.activityLog().list();
   }
 
