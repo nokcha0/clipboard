@@ -22,7 +22,7 @@ export default defineConfig(({ mode }) => {
     appType: 'mpa',
     build: { rolldownOptions: { input: ['index.html', 'share.html'] } },
     server: { proxy: { '/api': 'http://127.0.0.1:8787' } },
-    preview: { allowedHosts: true, proxy: { '/api': 'http://127.0.0.1:8787' } },
+    preview: { proxy: { '/api': 'http://127.0.0.1:8787' } },
     plugins: [{
       name: 'pdfium-notices',
       apply: 'build',

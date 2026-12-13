@@ -159,7 +159,7 @@ func (a *app) chooseFiles(files js.Value) {
 		next = append(next, files.Index(index))
 	}
 	if selectedFileSize(next) > int64(platform.Get("maxAttachmentBytes").Float()) {
-		message("composer-message", "Upload limit: 5 GB total.", true)
+		message("composer-message", "Upload limit: 256 MiB total.", true)
 		return
 	}
 	message("composer-message", "", false)
@@ -363,7 +363,7 @@ func (a *app) uploadSelectedFile() {
 			entry.MIME = bundleMIME
 		}
 		if entry.Size > int64(platform.Get("maxAttachmentBytes").Float()) {
-			return errors.New("Upload limit: 5 GB total.")
+			return errors.New("Upload limit: 256 MiB total.")
 		}
 		if compress {
 			message("composer-message", "Compressing…", false)

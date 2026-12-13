@@ -5,7 +5,7 @@ import {
   InvalidCredentials, openVault, sealVault,
 } from '../src/crypto.ts';
 import { compressedBlob, encryptedSize, openAttachment, prepareAttachment, readAttachment, sealAttachment } from '../src/attachments.ts';
-import { MAX_ATTACHMENT_BYTES, MAX_PART, PART_BYTES } from '../src/transfer.ts';
+import { MAX_ATTACHMENT_BYTES, MAX_ENCRYPTED_ATTACHMENT_BYTES, MAX_PART, MAX_READ_ATTACHMENT_BYTES, PART_BYTES } from '../src/transfer.ts';
 
 test('the content key opens only its own salt and revision', async () => {
   const secret = await importVaultSecret(createVaultSecret());
@@ -39,7 +39,7 @@ test('attachments use independent authenticated chunks and reject changed IDs or
   assert.equal((await openAttachment(empty.blob, { id, size: 0, assetKey: empty.key })).size, 0);
 });
 
-test('transport splits encrypted data at the part boundary and supports sizes up to 5 GB', async () => {
+test('transport splits encrypted data and caps new uploads without rejecting legacy sizes', async () => {
   const id = 'multipart-test';
   const plaintext = new Blob([new Uint8Array(PART_BYTES).fill(5), 'tail']);
   const prepared = await prepareAttachment(plaintext, id);
@@ -50,9 +50,11 @@ test('transport splits encrypted data at the part boundary and supports sizes up
   const opened = await readAttachment(descriptor, async index => new Response(parts[index]));
   assert.deepEqual(await opened.arrayBuffer(), await plaintext.arrayBuffer());
   await assert.rejects(readAttachment(descriptor, async index => new Response(parts[index].slice(1))), /incomplete/);
-  assert.equal(Math.ceil(encryptedSize(MAX_ATTACHMENT_BYTES) / PART_BYTES) - 1, MAX_PART);
-  assert.ok(MAX_PART >= 100);
-  assert.throws(() => encryptedSize(MAX_ATTACHMENT_BYTES + 1), /5 GB/);
+  assert.equal(MAX_ATTACHMENT_BYTES, 256 * 1024 * 1024);
+  assert.equal(encryptedSize(MAX_ATTACHMENT_BYTES), MAX_ENCRYPTED_ATTACHMENT_BYTES);
+  await assert.rejects(prepareAttachment({ size: MAX_ATTACHMENT_BYTES + 1 } as Blob, id), /256 MiB/);
+  assert.equal(Math.ceil(encryptedSize(MAX_READ_ATTACHMENT_BYTES) / PART_BYTES) - 1, MAX_PART);
+  assert.throws(() => encryptedSize(MAX_READ_ATTACHMENT_BYTES + 1), /Invalid attachment size/);
 });
 
 test('optional compression preserves original bytes and discards results that do not save space', async () => {

@@ -17,8 +17,9 @@ type item struct {
 	MIME         string `json:"mime,omitempty"`
 	AssetKey     string `json:"assetKey"`
 	Tier         string `json:"tier"`
+	ExpiryTier   string `json:"-"`
 	Expires      int64  `json:"expires"`
-	// CleanupAfter marks an upload reserved for an expiry change or retired by one.
+	// CleanupAfter marks a reserved or retired upload.
 	CleanupAfter int64 `json:"cleanupAfter,omitempty"`
 }
 

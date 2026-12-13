@@ -96,6 +96,9 @@ async function openPDF(file: Blob, scrollRoot?: HTMLElement) {
 }
 
 async function start() {
+  if (window.self !== window.top) {
+    throw new Error('Open Clipboard in its own tab.');
+  }
   if (!globalThis.isSecureContext || !globalThis.crypto?.subtle) {
     throw new Error('Open the clipboard over HTTPS or localhost to use encryption.');
   }

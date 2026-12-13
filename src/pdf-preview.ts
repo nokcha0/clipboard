@@ -79,7 +79,9 @@ export async function openPDF(file: Blob, scrollRoot?: HTMLElement) {
   try {
     const pdf = await worker.loadDocument(bytes);
     const count = await pdf.getPageCount();
-    if (count < 1) throw new Error('Empty PDF');
+    if (!Number.isSafeInteger(count) || count < 1 || count > 1000) {
+      throw new Error('PDF page count is outside the preview limit.');
+    }
     total.textContent = `of ${count}`;
     field.setAttribute('aria-description', `of ${count}`);
     field.style.setProperty('--pdf-page-digits', String(String(count).length));

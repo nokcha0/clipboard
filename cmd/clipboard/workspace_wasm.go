@@ -26,6 +26,8 @@ func (a *app) update(s *session, transform func([]item) ([]item, error)) (bool, 
 		return false, nil
 	}
 	for range 3 {
+		// Keep entries that were live when this snapshot read began.
+		now := time.Now().UnixMilli()
 		record, err := await(store.Call("load"))
 		if err != nil || s != a.active {
 			return false, err
@@ -34,7 +36,6 @@ func (a *app) update(s *session, transform func([]item) ([]item, error)) (bool, 
 		if err != nil {
 			return false, err
 		}
-		now := time.Now().UnixMilli()
 		items = slices.DeleteFunc(items, func(entry item) bool {
 			return entry.CleanupAfter == 0 && entry.expired(now)
 		})

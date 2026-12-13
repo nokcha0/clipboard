@@ -66,7 +66,7 @@ export async function openShare(hash: string, request: PublicRequest) {
   const path = `/share/${tier}/${id}`;
   const response = await request(path, proof);
   const { iv, ciphertext, expires } = await response.json() as SealedShare & { expires: number };
-  if (!Number.isSafeInteger(expires) || (tier === 'never' ? expires !== 0 : expires <= Date.now())) {
+  if (!Number.isSafeInteger(expires) || (expires !== 0 && expires <= Date.now())) {
     throw unavailable();
   }
   const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromBase64(iv) }, key, fromBase64(ciphertext));

@@ -279,7 +279,21 @@ func openItems(record, key js.Value) ([]item, error) {
 	}
 	items := []item{}
 	err = json.Unmarshal([]byte(browser.Get("JSON").Call("stringify", decoded).String()), &items)
-	return items, err
+	if err != nil {
+		return nil, err
+	}
+	expiries := record.Get("expiries")
+	if !expiries.IsUndefined() {
+		for i := range items {
+			entry := &items[i]
+			expiry := expiries.Get(entry.Tier + "/" + entry.ID)
+			if !expiry.IsUndefined() {
+				entry.Expires = int64(expiry.Get("expires").Float())
+				entry.ExpiryTier = expiry.Get("tier").String()
+			}
+		}
+	}
+	return items, nil
 }
 
 func (a *app) enter(s *session) {

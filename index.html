@@ -92,7 +92,7 @@
                   <input type="checkbox" id="compress-upload" checked /> <span>Lossless compression</span>
                 </label>
                 <div class="upload-actions">
-                  <div id="native-paste" class="native-paste" role="textbox" aria-label="Paste files from clipboard" aria-description="Use your paste shortcut or touch and hold, then choose Paste." contenteditable="true" inputmode="none" spellcheck="false"></div>
+                  <div id="native-paste" class="native-paste" role="textbox" aria-label="Paste files from clipboard" contenteditable="true" inputmode="none" spellcheck="false"></div>
                   <button type="button" class="primary upload-button" id="upload-file" disabled>Upload</button>
                 </div>
               </fieldset>
@@ -116,7 +116,7 @@
           </section>
           <dialog class="large-upload-dialog" id="large-upload-dialog" aria-labelledby="large-upload-heading" aria-describedby="large-upload-note">
             <h2 id="large-upload-heading">Large upload</h2>
-            <p class="field-note" id="large-upload-note">This upload exceeds 500 MB. It may take a while, so keep this tab open.</p>
+            <p class="field-note" id="large-upload-note">This upload exceeds 100 MB. It may take a while, so keep this tab open.</p>
             <div class="composer-actions dialog-footer">
               <form method="dialog"><button class="secondary" id="cancel-large-upload">Cancel</button></form>
               <button type="button" class="primary" id="confirm-large-upload">Upload</button>
@@ -143,7 +143,7 @@
                     <option value="never">Never</option>
                   </select>
                 </label>
-                <p class="field-note">Existing share links will stop working. You can create a new link after saving.</p>
+                <p class="field-note">Existing share links keep working until the new expiry.</p>
                 <div class="composer-actions dialog-footer">
                   <button class="primary">Save expiry</button>
                 </div>

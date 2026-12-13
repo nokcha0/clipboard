@@ -50,3 +50,24 @@ test('compressed shares expose the original size and reject invalid metadata bef
   const invalid = await sealShare({ ...entry, originalSize: compressed.size });
   await assert.rejects(openShare(hash, async () => Response.json({ ...invalid.sealed, expires: 0 })), /compressed attachment size/);
 });
+
+test('one share fragment works after expiry changes between Never and a deadline', async () => {
+  const id = crypto.randomUUID();
+  const blob = new Blob(['same item']);
+  const attachment = await sealAttachment(blob, id);
+  const deadline = Date.now() + 60_000;
+  for (const tier of ['never', '7d'] as const) {
+    const { sealed, proof } = await sealShare({
+      id, tier, size: blob.size, title: 'Same link', type: 'text', assetKey: attachment.key,
+    });
+    const hash = `#${tier}.${id}.${attachment.key.replaceAll('+', '-').replaceAll('/', '_').slice(0, -1)}`;
+    for (const expires of [0, deadline]) {
+      const share = await openShare(hash, async (path, suppliedProof) => {
+        assert.equal(suppliedProof, proof);
+        return path.endsWith('/0') ? new Response(attachment.blob) : Response.json({ ...sealed, expires });
+      });
+      assert.equal(share.expires, expires);
+      assert.equal(await (await share.load()).text(), 'same item');
+    }
+  }
+});

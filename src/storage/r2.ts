@@ -1,5 +1,5 @@
 import type { VaultPayload, VaultRecord } from '../crypto.ts';
-import type { Tier } from '../transfer.ts';
+import type { ItemExpiry, Tier } from '../transfer.ts';
 import { readAttachment, type AttachmentDescriptor } from '../attachments.ts';
 import { openShare, sealShare, shareURL, unavailable, type ShareItem } from '../share.ts';
 import type { StorageBilling, StorageStatus } from '../../worker/allowance.ts';
@@ -54,6 +54,7 @@ export interface ClipboardStore {
     id: string, tier: Tier, parts: AsyncIterable<Blob>, size: number, expiry: number, progress: (percent: number) => void,
   ): Promise<void>;
   getAttachment(tier: Tier, attachment: AttachmentDescriptor, onPart: () => void): Promise<Blob>;
+  changeExpiry(id: string, tier: Tier, next: Tier): Promise<ItemExpiry>;
   deleteAttachment(id: string, tier: Tier): Promise<void>;
   revokeShare(id: string, tier: Tier): Promise<void>;
   createShare(item: ShareItem): Promise<string>;
@@ -81,6 +82,7 @@ export function createStore(deviceId: () => string): ClipboardStore {
     if (response.status === 409) throw new ConflictError();
     if (response.status === 401) throw new SessionExpiredError();
     if (response.status === 404) throw new Error('This item expired or was deleted.');
+    if (response.status === 413) throw new Error('Upload limit: 256 MiB total.');
     if (!response.ok) throw new Error('Could not reach the clipboard. Try again.');
     return response;
   }
@@ -151,6 +153,9 @@ export function createStore(deviceId: () => string): ClipboardStore {
         signal.throwIfAborted();
         return check(await request(`${item(tier, attachment.id)}/${index}`, { signal }));
       }, onPart);
+    },
+    async changeExpiry(id: string, tier: Tier, next: Tier): Promise<ItemExpiry> {
+      return (await check(await send(`${item(tier, id)}/expiry`, 'PUT', { tier: next }))).json();
     },
     async deleteAttachment(id: string, tier: Tier): Promise<void> {
       await check(await request(item(tier, id), { method: 'DELETE' }));

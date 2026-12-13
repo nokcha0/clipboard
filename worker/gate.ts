@@ -2,6 +2,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { ActivityLog, type ActivityRecord } from './activity.ts';
 import { PINLimits } from './pin-limits.ts';
 import type { LoginOutcome } from '../src/activity.ts';
+import type { ItemExpiry } from '../src/transfer.ts';
 
 const encoder = new TextEncoder();
 const AUTH = 'auth-v3';
@@ -194,6 +195,27 @@ export class PINGate extends DurableObject<GateEnv> {
 
   listActivity(): ActivityRecord[] {
     return this.activityLog().list();
+  }
+
+  async itemExpiry(key: string): Promise<ItemExpiry | null> {
+    return await this.ctx.storage.get<ItemExpiry>(key) ?? null;
+  }
+
+  async setItemExpiry(key: string, original: number, expiry: ItemExpiry): Promise<boolean> {
+    return this.ctx.storage.transaction(async (storage) => {
+      const current = (await storage.get<ItemExpiry>(key))?.expires ?? original;
+      if (current !== 0 && current <= Date.now()) return false;
+      await storage.put(key, expiry);
+      return true;
+    });
+  }
+
+  async itemExpiries(): Promise<Record<string, ItemExpiry>> {
+    return Object.fromEntries(await this.ctx.storage.list<ItemExpiry>());
+  }
+
+  async deleteItemExpiry(key: string): Promise<void> {
+    await this.ctx.storage.delete(key);
   }
 
   async alarm(): Promise<void> {

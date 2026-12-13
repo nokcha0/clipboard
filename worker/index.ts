@@ -9,7 +9,7 @@ export { PINGate };
 
 const INDEX = 'vault/index.json';
 const MAX_INDEX_BYTES = 4_200_000;
-const PART_PATH = new RegExp(`^/api/items/${TIER_PATTERN}/${ITEM_ID_PATTERN}(?:/([0-9]{1,3}|share))?$`);
+const PART_PATH = new RegExp(`^/api/items/${TIER_PATTERN}/${ITEM_ID_PATTERN}(?:/([0-9]{1,3}|share|expiry))?$`);
 const SHARE_PATH = new RegExp(`^/api/share/${TIER_PATTERN}/${ITEM_ID_PATTERN}(?:/([0-9]{1,3}))?$`);
 const SHARE_RECORD = 'share.json';
 const REVOCATION = 'revoked';
@@ -75,12 +75,15 @@ async function jsonBody(request: Request, limit: number): Promise<unknown> {
   }
 }
 
-async function index(request: Request, bucket: R2Bucket): Promise<Response> {
+async function index(request: Request, bucket: R2Bucket, expiries: DurableObjectStub<PINGate>): Promise<Response> {
   if (request.method === 'GET') {
     const object = await bucket.get(INDEX);
-    return object
-      ? new Response(object.body, { headers: { 'Content-Type': 'application/json' } })
-      : Response.json(null);
+    if (!object) return Response.json(null);
+    const changed = await expiries.itemExpiries();
+    if (Object.keys(changed).length === 0) {
+      return new Response(object.body, { headers: { 'Content-Type': 'application/json' } });
+    }
+    return Response.json({ ...await object.json<{ revision: number; payload: VaultPayload }>(), expiries: changed });
   }
   if (request.method !== 'PUT') return new Response(null, { status: 405 });
 
@@ -116,21 +119,25 @@ async function index(request: Request, bucket: R2Bucket): Promise<Response> {
   return new Response(null, { status: result ? 204 : 409 });
 }
 
-function currentExpiry(object: R2Object | null, tier: Tier): number | undefined {
+function storedExpiry(object: R2Object | null, tier: Tier): number | undefined {
   const value = object?.customMetadata?.expires;
   if (tier === 'never') return value === '0' ? 0 : undefined;
   const expires = Number(value);
-  return Number.isSafeInteger(expires) && expires > Date.now() ? expires : undefined;
+  return Number.isSafeInteger(expires) && expires > 0 ? expires : undefined;
+}
+
+function allowedExpiry(expires: number | undefined): expires is number {
+  return expires === 0 || (expires !== undefined && expires > Date.now());
 }
 
 function validPart(part: string): boolean {
   return Number(part) <= MAX_PART && String(Number(part)) === part;
 }
 
-async function attachment(bucket: R2Bucket, key: string, tier: Tier): Promise<Response> {
+async function attachment(bucket: R2Bucket, key: string, tier: Tier, expires?: number): Promise<Response> {
   const object = await bucket.get(key);
   if (!object) return new Response(null, { status: 404 });
-  if (currentExpiry(object, tier) === undefined) {
+  if (!allowedExpiry(expires ?? storedExpiry(object, tier))) {
     await object.body.cancel();
     return new Response(null, { status: 404 });
   }
@@ -142,14 +149,15 @@ async function sha256Hex(value: string): Promise<string> {
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
-async function createShare(request: Request, bucket: R2Bucket, prefix: string, tier: Tier): Promise<Response> {
+async function createShare(request: Request, bucket: R2Bucket, prefix: string, tier: Tier, expires?: number): Promise<Response> {
   const parsed = (await jsonBody(request, 4096) ?? {}) as { iv?: unknown; ciphertext?: unknown; proof?: unknown };
   const { iv, ciphertext, proof } = parsed;
   if (typeof iv !== 'string' || !/^[A-Za-z0-9+/]{16}$/.test(iv)
       || typeof ciphertext !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(ciphertext)
       || typeof proof !== 'string' || !SHARE_PROOF.test(proof)) throw new RequestError(400);
-  const expires = currentExpiry(await bucket.head(prefix + '0'), tier);
-  if (expires === undefined || await bucket.head(prefix + REVOCATION)) return new Response(null, { status: 404 });
+  const first = await bucket.head(prefix + '0');
+  expires ??= storedExpiry(first, tier);
+  if (!first || !allowedExpiry(expires) || await bucket.head(prefix + REVOCATION)) return new Response(null, { status: 404 });
   await bucket.put(prefix + SHARE_RECORD, JSON.stringify({ iv, ciphertext, expires }), {
     customMetadata: { expires: String(expires), proofHash: await sha256Hex(proof) },
   });
@@ -157,7 +165,7 @@ async function createShare(request: Request, bucket: R2Bucket, prefix: string, t
   return new Response(null, { status: await bucket.head(prefix + REVOCATION) ? 404 : 204 });
 }
 
-async function publicShare(request: Request, bucket: R2Bucket, match: RegExpMatchArray): Promise<Response> {
+async function publicShare(request: Request, bucket: R2Bucket, match: RegExpMatchArray, expiries: DurableObjectStub<PINGate>): Promise<Response> {
   if (request.method !== 'GET') return new Response(null, { status: 405 });
   const proof = request.headers.get('Authorization')?.match(/^Share ([a-f0-9]{64})$/)?.[1];
   const [, tierValue, id, part] = match;
@@ -165,34 +173,40 @@ async function publicShare(request: Request, bucket: R2Bucket, match: RegExpMatc
   const tier = tierValue as Tier;
   const prefix = `uploads/${tier}/${id}/`;
   const digest = await sha256Hex(proof);
+  const record = await bucket.head(prefix + SHARE_RECORD);
+  if (record?.customMetadata?.proofHash !== digest) return new Response(null, { status: 404 });
+  const changed = await expiries.itemExpiry(`${tier}/${id}`);
+  const expires = changed?.expires ?? storedExpiry(record, tier);
+  if (!allowedExpiry(expires)) return new Response(null, { status: 404 });
+  // Public metadata and parts follow the same availability rule.
+  const first = await bucket.head(prefix + '0');
+  if (!first || !allowedExpiry(changed?.expires ?? storedExpiry(first, tier))) {
+    return new Response(null, { status: 404 });
+  }
   if (part !== undefined) {
-    const record = await bucket.head(prefix + SHARE_RECORD);
-    if (record?.customMetadata?.proofHash !== digest || currentExpiry(record, tier) === undefined) {
-      return new Response(null, { status: 404 });
-    }
-    const response = await attachment(bucket, prefix + part, tier);
+    const response = await attachment(bucket, prefix + part, tier, changed?.expires);
     if (response.ok && await bucket.head(prefix + REVOCATION)) {
       await response.body?.cancel();
       return new Response(null, { status: 404 });
     }
     return response;
   }
-  const record = await bucket.get(prefix + SHARE_RECORD);
-  if (!record) return new Response(null, { status: 404 });
-  if (record.customMetadata?.proofHash !== digest || currentExpiry(record, tier) === undefined
-      || currentExpiry(await bucket.head(prefix + '0'), tier) === undefined
-      || await bucket.head(prefix + REVOCATION)) {
-    await record.body.cancel();
+  const descriptor = await bucket.get(prefix + SHARE_RECORD);
+  if (descriptor?.customMetadata?.proofHash !== digest) {
+    await descriptor?.body.cancel();
     return new Response(null, { status: 404 });
   }
-  return new Response(record.body, { headers: { 'Content-Type': 'application/json' } });
+  const { iv, ciphertext } = await descriptor.json<{ iv: string; ciphertext: string }>();
+  if (!allowedExpiry(expires) || await bucket.head(prefix + REVOCATION)) return new Response(null, { status: 404 });
+  return Response.json({ iv, ciphertext, expires });
 }
 
 async function item(
-  request: Request, bucket: R2Bucket, url: URL, match: RegExpMatchArray,
+  request: Request, bucket: R2Bucket, url: URL, match: RegExpMatchArray, expiries: DurableObjectStub<PINGate>,
 ): Promise<Response> {
   const [, tierValue, id, part] = match;
   const tier = tierValue as Tier;
+  const expiryKey = `${tier}/${id}`;
   const prefix = `uploads/${tier}/${id}/`;
   if (request.method === 'DELETE' && part === 'share') {
     await bucket.put(prefix + REVOCATION, '');
@@ -202,15 +216,34 @@ async function item(
     await bucket.put(prefix + REVOCATION, '');
     const keys = Array.from({ length: MAX_PART + 1 }, (_, i) => `${prefix}${i}`);
     await bucket.delete([...keys, prefix + SHARE_RECORD]);
+    await expiries.deleteItemExpiry(expiryKey);
     return new Response(null, { status: 204 });
   }
-  if (request.method === 'PUT' && part === 'share') return createShare(request, bucket, prefix, tier);
+  if (request.method === 'PUT' && part === 'expiry') {
+    const { tier: next } = (await jsonBody(request, 256) ?? {}) as { tier?: unknown };
+    if (next !== '1d' && next !== '7d' && next !== '30d' && next !== 'never') throw new RequestError(400);
+    const original = storedExpiry(await bucket.head(prefix + '0'), tier);
+    if (original === undefined || await bucket.head(prefix + REVOCATION)) return new Response(null, { status: 404 });
+    const expires = next === 'never' ? 0 : Date.now() + RETENTION_DAYS[next] * 86_400_000;
+    if (!await expiries.setItemExpiry(expiryKey, original, { tier: next, expires })
+        || await bucket.head(prefix + REVOCATION)) return new Response(null, { status: 404 });
+    return Response.json({ tier: next, expires });
+  }
+  if (request.method === 'PUT' && part === 'share') {
+    const expiry = await expiries.itemExpiry(expiryKey);
+    return createShare(request, bucket, prefix, tier, expiry?.expires);
+  }
   if (part === undefined || !validPart(part)) {
     return new Response(null, { status: 404 });
   }
   const key = prefix + part;
-  if (request.method === 'GET') return attachment(bucket, key, tier);
+  if (request.method === 'GET') {
+    const expiry = await expiries.itemExpiry(expiryKey);
+    return attachment(bucket, key, tier, expiry?.expires);
+  }
   if (request.method !== 'PUT') return new Response(null, { status: 405 });
+  const upperBound = Math.min(PART_BYTES, MAX_ENCRYPTED_ATTACHMENT_BYTES - Number(part) * PART_BYTES);
+  if (upperBound <= 0) throw new RequestError(413);
   const now = Date.now();
   const expiryParam = url.searchParams.get('expires');
   const requested = Number(expiryParam);
@@ -221,7 +254,6 @@ async function item(
     if (!Number.isSafeInteger(requested) || requested <= now) throw new RequestError(400);
     expires = Math.min(requested, now + RETENTION_DAYS[tier] * 86_400_000);
   }
-  const upperBound = Math.min(PART_BYTES, MAX_ENCRYPTED_ATTACHMENT_BYTES - Number(part) * PART_BYTES);
   const body = await boundedBody(request, upperBound);
   if (body.size === 0) throw new RequestError(400);
   if (await bucket.head(prefix + REVOCATION)) return new Response(null, { status: 404 });
@@ -244,9 +276,10 @@ async function deviceFingerprint(id: unknown): Promise<string | undefined> {
 }
 
 async function route(request: Request, env: Env, url: URL, ctx: ExecutionContext): Promise<Response> {
+  const expiries = env.PIN_GATE.getByName('item-expiries');
   const share = url.pathname.match(SHARE_PATH);
   if (share) {
-    const response = await publicShare(request, env.BUCKET, share);
+    const response = await publicShare(request, env.BUCKET, share, expiries);
     // Count the authorized metadata open once, never the attachment chunks.
     if (response.ok && share[3] === undefined) {
       recordActivity(ctx, env, 'shares', { time: Date.now(), item: share[2], ...activityVisit(request) });
@@ -281,7 +314,7 @@ async function route(request: Request, env: Env, url: URL, ctx: ExecutionContext
     await gate.logout(token);
     return new Response(null, { status: 204 });
   }
-  if (url.pathname === '/api/vault') return index(request, env.BUCKET);
+  if (url.pathname === '/api/vault') return index(request, env.BUCKET, expiries);
   if (url.pathname === '/api/activity' && request.method === 'GET') {
     const kind = url.searchParams.get('kind');
     if (kind === 'shares') {
@@ -306,7 +339,7 @@ async function route(request: Request, env: Env, url: URL, ctx: ExecutionContext
     return Response.json(await loadStorageStatus(env, env.BUCKET));
   }
   const match = url.pathname.match(PART_PATH);
-  if (match) return item(request, env.BUCKET, url, match);
+  if (match) return item(request, env.BUCKET, url, match, expiries);
   return new Response(null, { status: 404 });
 }
 

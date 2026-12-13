@@ -29,26 +29,12 @@ func (a *app) bindExpiry() {
 		if s == nil || entry.ID == "" || !dialog.Get("open").Bool() {
 			return
 		}
-		if entry.Expires == 0 && tier == "never" {
-			dialog.Call("close")
-			return
-		}
 		a.run("expiry-message", func() error {
-			saved, err := a.changeExpiry(s, entry, tier)
-			if !saved {
+			if err := a.changeExpiry(s, entry, tier); err != nil || s != a.active {
 				return err
-			}
-			message("expiry-message", "Updating share access…", false)
-			cleanupErr := a.cleanupExpiryUploads(s)
-			if s != a.active {
-				return cleanupErr
 			}
 			dialog.Call("close")
 			node("saved").Call("focus", map[string]any{"preventScroll": true})
-			if cleanupErr != nil {
-				message("vault-message", "Expiry saved. The old link may still work until storage cleanup finishes. Refresh to retry.", true)
-				return nil
-			}
 			message("vault-message", "Expiry updated.", false)
 			return nil
 		})
@@ -58,61 +44,34 @@ func (a *app) bindExpiry() {
 func (a *app) editExpiry(entry item) {
 	a.expiryEntry = entry
 	node("current-expiry").Set("textContent", expiryLabel(entry.Expires))
-	field(node("expiry-form"), "tier").Set("value", entry.Tier)
+	tier := entry.ExpiryTier
+	if tier == "" {
+		tier = entry.Tier
+	}
+	field(node("expiry-form"), "tier").Set("value", tier)
 	message("expiry-message", "", false)
 	dialog := node("expiry-dialog")
 	showDialog(dialog)
 }
 
-func (a *app) changeExpiry(s *session, original item, tier string) (bool, error) {
-	switch tier {
-	case "1d", "7d", "30d", "never":
-	default:
-		return false, errors.New("choose a valid expiry")
-	}
-	message("expiry-message", "Opening item…", false)
-	// Keep the stored compression and re-encrypt the same bytes under the new ID.
-	stored := original
-	stored.OriginalSize = 0
-	blob, err := a.loadAttachment(s, stored)
+func (a *app) changeExpiry(s *session, entry item, tier string) error {
+	message("expiry-message", "Saving…", false)
+	expiry, err := await(store.Call("changeExpiry", entry.ID, entry.Tier, tier))
 	if err != nil || s != a.active {
-		return false, err
+		return err
 	}
-
-	replacement := newItem(original.Type, original.Title, tier)
-	replacement.Excerpt, replacement.Size, replacement.MIME = original.Excerpt, original.Size, original.MIME
-	replacement.OriginalSize = original.OriginalSize
-	reserved := uploadReservation(replacement)
-	itemChanged := errors.New("the item expired or changed elsewhere; refresh and try again")
-	staged, err := a.update(s, func(items []item) ([]item, error) {
-		if !slices.Contains(items, original) {
-			return nil, itemChanged
-		}
-		return append(items, reserved), nil
-	})
-	if !staged {
-		return false, err
-	}
-
-	replacement, err = a.uploadItem(s, replacement, blob, "expiry-message")
-	if err == nil && s == a.active {
-		var saved bool
-		saved, err = a.update(s, func(items []item) ([]item, error) {
-			previous, destination := slices.Index(items, original), slices.Index(items, reserved)
-			if previous < 0 || destination < 0 || time.Now().UnixMilli() >= reserved.CleanupAfter {
-				return nil, itemChanged
+	for i := range s.items {
+		if s.items[i].ID == entry.ID && s.items[i].Tier == entry.Tier {
+			s.items[i].Expires = int64(expiry.Get("expires").Float())
+			s.items[i].ExpiryTier = expiry.Get("tier").String()
+			if a.previewEntry.ID == entry.ID {
+				a.previewEntry = s.items[i]
 			}
-			items[previous] = replacement
-			items[destination] = item{ID: original.ID, Tier: original.Tier, CleanupAfter: retiredUpload}
-			return items, nil
-		})
-		if saved {
-			delete(s.legacyExcerpts, original.ID)
-			return true, nil
+			break
 		}
 	}
-	a.discardReservation(s, reserved, err)
-	return false, err
+	a.render()
+	return nil
 }
 
 func (a *app) discardReservation(s *session, reserved item, err error) {

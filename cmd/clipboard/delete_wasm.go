@@ -21,7 +21,9 @@ func (a *app) bindDelete() {
 				return err
 			}
 			saved, err := a.update(s, func(items []item) ([]item, error) {
-				index := slices.Index(items, entry)
+				index := slices.IndexFunc(items, func(saved item) bool {
+					return saved.ID == entry.ID && saved.Tier == entry.Tier && saved.CleanupAfter == 0
+				})
 				if index < 0 {
 					return nil, errors.New("the item expired or changed elsewhere; refresh and try again")
 				}

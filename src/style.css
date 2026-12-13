@@ -245,10 +245,10 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
 }
 #snippet-form :is(input, textarea) { margin: 0; }
 .composer-actions, .item-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gap-controls); }
-.upload-actions { display: flex; align-items: stretch; flex-wrap: wrap; gap: var(--gap-controls); }
+.upload-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--gap-controls); }
 .upload-actions .upload-button { margin-inline-start: auto; }
+.upload-actions > * { min-height: 2.75rem; }
 #media-composer { --media-area-height: clamp(8rem, 24svh, 10.75rem); }
-#media-composer .upload-actions > * { min-height: 2.75rem; }
 .compress-option { display: flex; align-items: center; gap: 0.5rem; width: fit-content; min-height: 2.75rem; cursor: pointer; }
 .compress-option input { margin: 0; accent-color: var(--accent); }
 .native-paste {
@@ -264,10 +264,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1; }
   text-align: center;
   cursor: text;
 }
-.native-paste::before { content: "Paste files · ⌘/Ctrl+V"; pointer-events: none; }
-@media (hover: none) {
-  .native-paste::before { content: "Paste files · Touch and hold"; }
-}
+.native-paste::before { content: attr(aria-label); pointer-events: none; }
 .dropzone, .file-selection { min-height: var(--media-area-height); }
 .dropzone {
   width: 100%;
@@ -769,7 +766,7 @@ dialog .message { block-size: 2.5rem; overflow: auto; }
     min-height: 2.75rem;
   }
   .storage-summary { min-height: 2.75rem; }
-  .expiry-control select, .dialog-actions select, .upload-actions button { min-height: 2.75rem; }
+  .expiry-control select, .dialog-actions select { min-height: 2.75rem; }
   .pdf-toolbar :is(input, button) { min-height: 2.75rem; }
   .pdf-toolbar button { min-width: 2.75rem; }
 }

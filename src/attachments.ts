@@ -1,5 +1,5 @@
 import { fromBase64, toBase64 } from './crypto.ts';
-import { CHUNK_BYTES, MAX_ATTACHMENT_BYTES, PART_BYTES, TAG_BYTES } from './transfer.ts';
+import { CHUNK_BYTES, MAX_ATTACHMENT_BYTES, MAX_READ_ATTACHMENT_BYTES, PART_BYTES, TAG_BYTES } from './transfer.ts';
 import { compressedBlob, expandedBlob } from './compression.ts';
 
 export { compressedBlob };
@@ -33,8 +33,8 @@ function parameters(id: string, size: number, index: number): AesGcmParams {
 }
 
 function chunkCount(size: number): number {
-  if (!Number.isSafeInteger(size) || size < 0 || size > MAX_ATTACHMENT_BYTES) {
-    throw new Error('Choose a file that is 5 GB or smaller.');
+  if (!Number.isSafeInteger(size) || size < 0 || size > MAX_READ_ATTACHMENT_BYTES) {
+    throw new Error('Invalid attachment size.');
   }
   return Math.max(1, Math.ceil(size / CHUNK_BYTES));
 }
@@ -52,6 +52,7 @@ export function attachmentContentSize(size: number, originalSize?: number): numb
 }
 
 export async function prepareAttachment(blob: Blob, id: string) {
+  if (blob.size > MAX_ATTACHMENT_BYTES) throw new Error('Upload limit: 256 MiB total.');
   const chunks = chunkCount(blob.size);
   const bytes = randomBytes(32);
   const key = await crypto.subtle.importKey('raw', bytes, 'AES-GCM', false, ['encrypt']);
