@@ -7,19 +7,28 @@ import (
 
 func TestShareFragmentKeepsLegacyStorageIdentity(t *testing.T) {
 	id := "12345678-1234-1234-1234-123456789abc"
-	fragment := "#7d." + id + "." + strings.Repeat("_", 42) + "8"
-	entry, err := parseShareLink(fragment)
-	if err != nil || entry.Tier != "7d" || entry.ID != id {
-		t.Fatalf("failed to parse legacy share: %+v, %v", entry, err)
-	}
-	entry.ExpiryTier = "never"
-	got, err := entry.shareFragment()
-	if err != nil || "#"+got != fragment {
-		t.Fatalf("expiry edit changed fragment: %s, %v", got, err)
-	}
-	for _, invalid := range []string{fragment[1:], strings.Replace(fragment, "7d", "8d", 1), fragment + "="} {
-		if _, err := parseShareLink(invalid); err == nil {
-			t.Errorf("accepted invalid share %q", invalid)
+	for _, tier := range []string{"1d", "7d", "30d", "never"} {
+		legacy := "#" + tier + "." + id + "." + strings.Repeat("_", 42) + "8"
+		entry, err := parseShareLink(legacy)
+		if err != nil || entry.Tier != tier || entry.ID != id {
+			t.Fatalf("failed to parse legacy share: %+v, %v", entry, err)
+		}
+		compact, err := entry.shareFragment()
+		if err != nil || len(compact) != 65 {
+			t.Fatalf("expected a shorter share fragment: %q, %v", compact, err)
+		}
+		decoded, err := parseShareLink("#" + compact)
+		if err != nil || decoded != entry {
+			t.Fatalf("short link changed the storage identity: %+v, %v", decoded, err)
+		}
+		entry.ExpiryTier = "never"
+		if edited, err := entry.shareFragment(); err != nil || edited != compact {
+			t.Fatalf("expiry edit changed fragment: %s, %v", edited, err)
+		}
+		for _, invalid := range []string{legacy[1:], legacy + "=", compact, "#" + compact + "=", "#z" + compact[1:], "#" + compact[:64] + "!"} {
+			if _, err := parseShareLink(invalid); err == nil {
+				t.Errorf("accepted invalid share %q", invalid)
+			}
 		}
 	}
 }
