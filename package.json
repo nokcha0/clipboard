@@ -1,0 +1,23 @@
+{
+  "name": "clipboard",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "wasm": "node scripts/wasm.ts",
+    "check": "npm run wasm && tsc -p tsconfig.json --noEmit && tsc -p worker/tsconfig.json --noEmit",
+    "predev": "npm run wasm",
+    "dev": "vite",
+    "prebuild": "npm run check",
+    "build": "vite build",
+    "preview": "vite preview",
+    "worker": "npm exec --yes --package=wrangler@4.173.1 -- wrangler",
+    "test": "npm run check && go test ./... && node --test test/*.test.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261210.1",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.2"
+  }
+}

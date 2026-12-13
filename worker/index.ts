@@ -1,0 +1,267 @@
+import { ITEM_ID_PATTERN, MAX_PART, PART_BYTES, RETENTION_DAYS, TIER_PATTERN, type Tier } from '../src/transfer.ts';
+import { PINGate, type GateEnv } from './gate.ts';
+import { loadStorageAllowance, type BillingEnv } from './allowance.ts';
+
+export { PINGate };
+
+const INDEX = 'vault/index.json';
+const MAX_INDEX_BYTES = 4_200_000;
+const PART_PATH = new RegExp(`^/api/items/${TIER_PATTERN}/${ITEM_ID_PATTERN}(?:/([0-9]{1,2}|share))?$`);
+const SHARE_PATH = new RegExp(`^/api/share/${TIER_PATTERN}/${ITEM_ID_PATTERN}(?:/([0-9]{1,2}))?$`);
+const SHARE_RECORD = 'share.json';
+const SHARE_PROOF = /^[a-f0-9]{64}$/;
+
+interface Env extends GateEnv, BillingEnv {
+  BUCKET: R2Bucket;
+  PIN_GATE: DurableObjectNamespace<PINGate>;
+  CLIPBOARD_ORIGIN?: string;
+}
+
+interface VaultPayload {
+  version: 1;
+  salt: string;
+  iv: string;
+  ciphertext: string;
+}
+
+type BodyPart = ArrayBuffer | ArrayBufferView | string | Blob;
+
+class RequestError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super();
+    this.status = status;
+  }
+}
+
+// Bound untrusted requests even when no Content-Length is available.
+async function boundedBody(request: Request, limit: number): Promise<Blob> {
+  if (!request.body || Number(request.headers.get('Content-Length')) > limit) {
+    throw new RequestError(413);
+  }
+  const reader = request.body.getReader();
+  const parts: BodyPart[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return new Blob(parts);
+      const chunk = value;
+      if (!chunk) continue;
+      size += chunk.length;
+      if (size > limit) {
+        await reader.cancel();
+        throw new RequestError(413);
+      }
+      parts.push(chunk);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+async function jsonBody(request: Request, limit: number): Promise<unknown> {
+  const body = await boundedBody(request, limit);
+  try {
+    return JSON.parse(await body.text()) as unknown;
+  } catch {
+    throw new RequestError(400);
+  }
+}
+
+async function index(request: Request, bucket: R2Bucket): Promise<Response> {
+  if (request.method === 'GET') {
+    const object = await bucket.get(INDEX);
+    return object
+      ? new Response(object.body, { headers: { 'Content-Type': 'application/json' } })
+      : Response.json(null);
+  }
+  if (request.method !== 'PUT') return new Response(null, { status: 405 });
+
+  const parsed = (await jsonBody(request, MAX_INDEX_BYTES) ?? {}) as {
+    revision?: unknown;
+    payload?: unknown;
+  };
+  const revision = parsed.revision;
+  const candidate = parsed.payload;
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0
+      || !candidate || typeof candidate !== 'object') {
+    throw new RequestError(400);
+  }
+  const record = candidate as Partial<VaultPayload>;
+  if (record.version !== 1
+      || typeof record.salt !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(record.salt)
+      || typeof record.iv !== 'string' || !/^[A-Za-z0-9+/]{16}$/.test(record.iv)
+      || typeof record.ciphertext !== 'string') {
+    throw new RequestError(400);
+  }
+  const payload: VaultPayload = {
+    version: 1, salt: record.salt, iv: record.iv, ciphertext: record.ciphertext,
+  };
+  const object = await bucket.head(INDEX);
+  if (Number(object?.customMetadata?.revision ?? 0) !== revision) {
+    return new Response(null, { status: 409 });
+  }
+  const next = revision + 1;
+  const result = await bucket.put(INDEX, JSON.stringify({ revision: next, payload }), {
+    onlyIf: object ? new Headers({ 'If-Match': object.httpEtag }) : new Headers({ 'If-None-Match': '*' }),
+    customMetadata: { revision: String(next) },
+  });
+  return new Response(null, { status: result ? 204 : 409 });
+}
+
+function currentExpiry(object: R2Object | null, tier: Tier): number | undefined {
+  const value = object?.customMetadata?.expires;
+  if (tier === 'never') return value === '0' ? 0 : undefined;
+  const expires = Number(value);
+  return Number.isSafeInteger(expires) && expires > Date.now() ? expires : undefined;
+}
+
+function validPart(part: string): boolean {
+  return Number(part) <= MAX_PART && String(Number(part)) === part;
+}
+
+async function attachment(bucket: R2Bucket, key: string, tier: Tier): Promise<Response> {
+  const object = await bucket.get(key);
+  if (!object) return new Response(null, { status: 404 });
+  if (currentExpiry(object, tier) === undefined) {
+    await object.body.cancel();
+    return new Response(null, { status: 404 });
+  }
+  return new Response(object.body, { headers: { 'Content-Type': 'application/octet-stream' } });
+}
+
+async function proofHash(proof: string): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(proof));
+  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function createShare(request: Request, bucket: R2Bucket, prefix: string, tier: Tier): Promise<Response> {
+  const parsed = (await jsonBody(request, 4096) ?? {}) as { iv?: unknown; ciphertext?: unknown; proof?: unknown };
+  const { iv, ciphertext, proof } = parsed;
+  if (typeof iv !== 'string' || !/^[A-Za-z0-9+/]{16}$/.test(iv)
+      || typeof ciphertext !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(ciphertext)
+      || typeof proof !== 'string' || !SHARE_PROOF.test(proof)) throw new RequestError(400);
+  const expires = currentExpiry(await bucket.head(prefix + '0'), tier);
+  if (expires === undefined) return new Response(null, { status: 404 });
+  await bucket.put(prefix + SHARE_RECORD, JSON.stringify({ iv, ciphertext, expires }), {
+    customMetadata: { expires: String(expires), proofHash: await proofHash(proof) },
+  });
+  return new Response(null, { status: 204 });
+}
+
+async function publicShare(request: Request, bucket: R2Bucket, match: RegExpMatchArray): Promise<Response> {
+  if (request.method !== 'GET') return new Response(null, { status: 405 });
+  const proof = request.headers.get('Authorization')?.match(/^Share ([a-f0-9]{64})$/)?.[1];
+  const [, tierValue, id, part] = match;
+  if (!proof || (part !== undefined && !validPart(part))) return new Response(null, { status: 404 });
+  const tier = tierValue as Tier;
+  const prefix = `uploads/${tier}/${id}/`;
+  const digest = await proofHash(proof);
+  if (part !== undefined) {
+    const record = await bucket.head(prefix + SHARE_RECORD);
+    if (record?.customMetadata?.proofHash !== digest || currentExpiry(record, tier) === undefined) {
+      return new Response(null, { status: 404 });
+    }
+    return attachment(bucket, prefix + part, tier);
+  }
+  const record = await bucket.get(prefix + SHARE_RECORD);
+  if (!record) return new Response(null, { status: 404 });
+  if (record.customMetadata?.proofHash !== digest || currentExpiry(record, tier) === undefined
+      || currentExpiry(await bucket.head(prefix + '0'), tier) === undefined) {
+    await record.body.cancel();
+    return new Response(null, { status: 404 });
+  }
+  return new Response(record.body, { headers: { 'Content-Type': 'application/json' } });
+}
+
+async function item(
+  request: Request, bucket: R2Bucket, url: URL, match: RegExpMatchArray,
+): Promise<Response> {
+  const [, tierValue, id, part] = match;
+  const tier = tierValue as Tier;
+  const prefix = `uploads/${tier}/${id}/`;
+  if (request.method === 'DELETE' && part === undefined) {
+    const keys = Array.from({ length: MAX_PART + 1 }, (_, i) => `${prefix}${i}`);
+    await bucket.delete([...keys, prefix + SHARE_RECORD]);
+    return new Response(null, { status: 204 });
+  }
+  if (request.method === 'PUT' && part === 'share') return createShare(request, bucket, prefix, tier);
+  if (part === undefined || !validPart(part)) {
+    return new Response(null, { status: 404 });
+  }
+  const key = prefix + part;
+  if (request.method === 'GET') return attachment(bucket, key, tier);
+  if (request.method !== 'PUT') return new Response(null, { status: 405 });
+  const now = Date.now();
+  const expiryParam = url.searchParams.get('expires');
+  const requested = Number(expiryParam);
+  let expires = 0;
+  if (tier === 'never') {
+    if (expiryParam !== '0') throw new RequestError(400);
+  } else {
+    if (!Number.isSafeInteger(requested) || requested <= now) throw new RequestError(400);
+    expires = Math.min(requested, now + RETENTION_DAYS[tier] * 86_400_000);
+  }
+  const body = await boundedBody(request, PART_BYTES);
+  if (body.size === 0) throw new RequestError(400);
+  await bucket.put(key, body, { customMetadata: { expires: String(expires) } });
+  return new Response(null, { status: 204 });
+}
+
+async function route(request: Request, env: Env, url: URL): Promise<Response> {
+  const share = url.pathname.match(SHARE_PATH);
+  if (share) return publicShare(request, env.BUCKET, share);
+  const gate = env.PIN_GATE.getByName('web-clipboard');
+  if (url.pathname === '/api/unlock' && request.method === 'POST') {
+    const { pin } = (await jsonBody(request, 256) ?? {}) as { pin?: unknown };
+    const { status, ...body } = await gate.unlock(pin);
+    return Response.json(body, { status });
+  }
+
+  const token = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+  if (!token || !await gate.authorize(token)) return new Response(null, { status: 401 });
+  if (url.pathname === '/api/logout' && request.method === 'POST') {
+    await gate.logout(token);
+    return new Response(null, { status: 204 });
+  }
+  if (url.pathname === '/api/vault') return index(request, env.BUCKET);
+  if (url.pathname === '/api/allowance' && request.method === 'GET') {
+    return Response.json(await loadStorageAllowance(env));
+  }
+  const match = url.pathname.match(PART_PATH);
+  if (match) return item(request, env.BUCKET, url, match);
+  return new Response(null, { status: 404 });
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return new Response(null, { status: 404 });
+    const origin = request.headers.get('Origin');
+    const allowed = (env.CLIPBOARD_ORIGIN ?? '')
+      .split(',')
+      .map((value) => value.trim().replace(/\/$/, ''))
+      .filter(Boolean);
+    if (origin && origin !== url.origin && !allowed.includes(origin)) {
+      return new Response(null, { status: 403, headers: { 'Cache-Control': 'no-store' } });
+    }
+    let response: Response;
+    try {
+      response = request.method === 'OPTIONS'
+        ? new Response(null, { status: 204 })
+        : await route(request, env, url);
+    } catch (error) {
+      response = new Response(null, { status: error instanceof RequestError ? error.status : 500 });
+    }
+    response.headers.set('Cache-Control', 'no-store');
+    response.headers.set('X-Content-Type-Options', 'nosniff');
+    response.headers.set('Vary', 'Origin');
+    if (origin) {
+      response.headers.set('Access-Control-Allow-Origin', origin);
+      response.headers.set('Access-Control-Allow-Methods', 'GET, PUT, POST, DELETE, OPTIONS');
+      response.headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    }
+    return response;
+  },
+} satisfies ExportedHandler<Env>;

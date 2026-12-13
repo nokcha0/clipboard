@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <title>Clipboard</title>
+  </head>
+  <body>
+    <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="i-clipboard" viewBox="0 0 24 24"><path d="M9 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3"/><rect x="8" y="2" width="8" height="5" rx="1.5"/><path d="M8 12h8m-8 4h5"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="11" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4m-4 5v2"/></symbol>
+      <symbol id="i-backspace" viewBox="0 0 24 24"><path d="M21 5H9l-6 7 6 7h12V5Z"/><path d="m12 9 6 6m0-6-6 6"/></symbol>
+      <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6m2-11v5h-5"/></symbol>
+      <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="11" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.8-1.2M12 16v2"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+      <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+      <symbol id="i-delete" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 14h10l1-14M10 10v6m4-6v6"/></symbol>
+      <symbol id="i-share" viewBox="0 0 24 24"><path d="M10 13a4 4 0 0 0 6 .5l3-3a4 4 0 1 0-5.7-5.7l-1.7 1.7m.4 4.5a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7"/></symbol>
+    </svg>
+
+    <div class="shell">
+      <header class="site-header">
+        <h1 class="wordmark">
+          <span class="brand-icon"><svg><use href="#i-clipboard"/></svg></span>
+          Clipboard
+        </h1>
+        <div class="header-actions" id="session-actions" hidden>
+          <output class="storage-meter" id="storage-meter" aria-label="R2 storage allowance unavailable" title="R2 storage allowance unavailable">— GB-mo left</output>
+          <button type="button" class="icon-button" id="refresh" aria-label="Refresh" title="Refresh"><svg><use href="#i-refresh"/></svg></button>
+          <button type="button" class="icon-button" id="lock" aria-label="Lock" title="Lock"><svg><use href="#i-lock"/></svg></button>
+        </div>
+      </header>
+
+      <main id="main">
+        <section class="gate" id="pin-view" aria-label="PIN entry" tabindex="-1">
+          <p id="pin-guide" class="visually-hidden" role="status" aria-live="polite"></p>
+          <fieldset id="keypad" class="keypad" aria-label="PIN keypad" disabled>
+            <button type="button" data-digit="1">1</button><button type="button" data-digit="2">2</button><button type="button" data-digit="3">3</button>
+            <button type="button" data-digit="4">4</button><button type="button" data-digit="5">5</button><button type="button" data-digit="6">6</button>
+            <button type="button" data-digit="7">7</button><button type="button" data-digit="8">8</button><button type="button" data-digit="9">9</button>
+            <button type="button" class="key-action" id="clear" aria-label="Clear PIN" title="Clear PIN"><svg><use href="#i-close"/></svg></button><button type="button" data-digit="0">0</button>
+            <button type="button" class="key-action" id="erase" aria-label="Backspace" title="Backspace"><svg><use href="#i-backspace"/></svg></button>
+          </fieldset>
+          <button type="button" class="primary full" id="continue" aria-label="Unlock" title="Unlock" disabled><svg><use href="#i-unlock"/></svg></button>
+          <p class="message gate-message" id="pin-message" role="status"></p>
+        </section>
+
+        <div class="workspace" id="vault-view" hidden>
+          <section aria-label="Add to clipboard">
+            <div class="panel composer">
+              <label class="expiry-control">Expires
+                <select id="expiry" data-busy>
+                  <option value="1d">1 day</option>
+                  <option value="7d" selected>7 days</option>
+                  <option value="30d">30 days</option>
+                  <option value="never">Never</option>
+                </select>
+              </label>
+              <fieldset class="form-stack" data-busy>
+                <button type="button" class="dropzone" id="choose-file" aria-label="Choose file"><svg aria-hidden="true"><use href="#i-upload"/></svg><span class="drag-copy">Drop a file</span></button>
+                <input id="file" type="file" hidden />
+                <div class="upload-row">
+                  <div class="file-selection" role="status" aria-live="polite">
+                    <span id="file-name"></span>
+                    <span id="file-size">No file selected</span>
+                  </div>
+                  <button type="button" class="icon-button" id="clear-file" aria-label="Remove selected file" title="Remove selected file" disabled><svg><use href="#i-close"/></svg></button>
+                  <button type="button" class="primary" id="upload-file" disabled>Upload</button>
+                </div>
+              </fieldset>
+              <form id="snippet-form" autocomplete="off">
+                <fieldset class="form-stack" data-busy>
+                  <input name="title" maxlength="100" aria-label="Title" placeholder="Title (optional)" />
+                  <textarea name="text" rows="4" maxlength="64000" aria-label="Text" placeholder="Paste text…" required></textarea>
+                  <div class="composer-actions"><button class="secondary">Save text</button></div>
+                </fieldset>
+              </form>
+            </div>
+          </section>
+
+          <section id="saved" aria-label="Saved clipboard items" tabindex="-1">
+            <div class="panel empty" id="empty">
+              <p>Nothing saved.</p>
+            </div>
+            <ul class="items" id="items" aria-label="Saved items"></ul>
+          </section>
+          <p class="message toast" id="vault-message" role="status"></p>
+          <dialog class="preview-dialog" id="preview-dialog" aria-labelledby="preview-heading">
+            <div class="dialog-heading">
+              <h2 id="preview-heading">Full view</h2>
+              <div class="dialog-actions">
+                <select id="text-format" aria-label="Text format" hidden>
+                  <option value="auto" id="auto-format">Auto</option>
+                  <option value="plain">Plain text</option>
+                  <option value="markdown">Markdown</option>
+                  <option value="code">Code</option>
+                </select>
+                <button type="button" class="icon-button" id="copy-preview" aria-label="Copy text" title="Copy text" disabled hidden><svg aria-hidden="true"><use href="#i-copy"/></svg></button>
+                <button type="button" class="icon-button" id="share-preview" aria-label="Share link" title="Share link"><svg aria-hidden="true"><use href="#i-share"/></svg></button>
+              </div>
+            </div>
+            <div id="preview-content"></div>
+            <p class="message" id="preview-message" role="status"></p>
+          </dialog>
+          <dialog id="share-dialog" aria-labelledby="share-heading">
+            <h2 id="share-heading">Share link</h2>
+            <input id="share-url" type="text" aria-label="Share link" readonly />
+            <div class="share-controls">
+              <p class="file-meta" id="share-expiry"></p>
+              <button type="button" class="secondary" id="copy-share" disabled>Copy link</button>
+            </div>
+            <p class="message" id="share-message" role="status"></p>
+          </dialog>
+        </div>
+      </main>
+
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

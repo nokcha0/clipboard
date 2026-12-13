@@ -1,0 +1,63 @@
+package main
+
+import (
+	"strings"
+	"time"
+)
+
+const (
+	idleTime  = 5 * time.Minute
+	fileLimit = 256 << 20
+)
+
+type item struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Title    string `json:"title"`
+	Excerpt  string `json:"excerpt,omitempty"`
+	Size     int    `json:"size"`
+	MIME     string `json:"mime,omitempty"`
+	AssetKey string `json:"assetKey"`
+	Tier     string `json:"tier"`
+	Expires  int64  `json:"expires"`
+}
+
+func textExcerpt(text string) string {
+	const limit = 72
+	line := strings.Join(strings.Fields(text), " ")
+	length := 0
+	for index := range line {
+		if length == limit {
+			return line[:index] + "…"
+		}
+		length++
+	}
+	return line
+}
+
+func (i item) expired(now int64) bool {
+	return i.Expires != 0 && i.Expires <= now
+}
+
+func liveItems(items []item, now int64) []item {
+	live := make([]item, 0, len(items))
+	for _, entry := range items {
+		if !entry.expired(now) {
+			live = append(live, entry)
+		}
+	}
+	return live
+}
+
+func daysIn(tier string) int {
+	switch tier {
+	case "1d":
+		return 1
+	case "30d":
+		return 30
+	case "never":
+		return 0
+	default:
+		return 7
+	}
+}

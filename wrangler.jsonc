@@ -1,0 +1,21 @@
+{
+  "name": "clipboard",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-11",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "CLIPBOARD_ORIGIN": "https://nokcha0.github.io"
+  },
+  "r2_buckets": [
+    { "binding": "BUCKET", "bucket_name": "clipboard" }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "PIN_GATE", "class_name": "PINGate" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PINGate"] }
+  ]
+}

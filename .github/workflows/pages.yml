@@ -1,0 +1,53 @@
+name: Deploy Clipboard to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: ${{ !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - run: npm ci
+      - run: npm test
+      - name: Check the Worker origin
+        env:
+          VITE_CLIPBOARD_API: ${{ vars.VITE_CLIPBOARD_API }}
+        run: |
+          if [ -z "$VITE_CLIPBOARD_API" ]; then
+            echo "Set the repository variable VITE_CLIPBOARD_API to the deployed Worker origin." >&2
+            exit 1
+          fi
+      - run: npm run build
+        env:
+          VITE_CLIPBOARD_API: ${{ vars.VITE_CLIPBOARD_API }}
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4

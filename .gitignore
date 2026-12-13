@@ -1,0 +1,13 @@
+# Build outputs and dependencies
+node_modules/
+dist/
+src/generated/
+
+# Local configuration, data, and notes
+.wrangler/
+wrangler.local.jsonc
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+/context.md
