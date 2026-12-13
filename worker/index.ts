@@ -1,6 +1,6 @@
 import { ITEM_ID_PATTERN, MAX_PART, PART_BYTES, RETENTION_DAYS, TIER_PATTERN, type Tier } from '../src/transfer.ts';
 import { PINGate, type GateEnv } from './gate.ts';
-import { loadStorageAllowance, type BillingEnv } from './allowance.ts';
+import { loadStorageStatus, type BillingEnv } from './allowance.ts';
 
 export { PINGate };
 
@@ -226,8 +226,8 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
     return new Response(null, { status: 204 });
   }
   if (url.pathname === '/api/vault') return index(request, env.BUCKET);
-  if (url.pathname === '/api/allowance' && request.method === 'GET') {
-    return Response.json(await loadStorageAllowance(env));
+  if (url.pathname === '/api/storage-status' && request.method === 'GET') {
+    return Response.json(await loadStorageStatus(env, env.BUCKET));
   }
   const match = url.pathname.match(PART_PATH);
   if (match) return item(request, env.BUCKET, url, match);

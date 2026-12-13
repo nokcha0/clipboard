@@ -33,7 +33,9 @@ type app struct {
 	itemListeners []js.Func
 	selectedFile  js.Value
 	previewURL    string
+	previewPDF    js.Value
 	previewEntry  item
+	expiryEntry   item
 	previewText   string
 	previewFile   string
 	previewFormat string
@@ -144,10 +146,10 @@ func (a *app) goToPIN(text string) {
 	})
 	clearShare()
 	a.clearPreview()
+	a.expiryEntry = item{}
 	a.setFile(undefined)
 	node("expiry").Set("value", "7d")
 	node("choose-file").Call("removeAttribute", "data-dragging")
-	setStorageMeter("— GB-mo left", "R2 storage allowance unavailable")
 	node("snippet-form").Call("reset")
 	a.notify("", false)
 	node("pin-guide").Set("textContent", "")
@@ -290,7 +292,6 @@ func (a *app) bind() {
 	onClick("clear", func() { a.setPIN("") })
 	onClick("erase", a.erase)
 	onClick("continue", a.continuePIN)
-	onClick("lock", func() { a.goToPIN("") })
 	listen(document, "keydown", a.keyboard)
 	listen(browser, "pagehide", func(js.Value) {
 		if a.active != nil || a.busy || a.pin != "" {
@@ -319,8 +320,10 @@ func (a *app) enter(s *session) {
 	node("session-actions").Set("hidden", false)
 	node("saved").Call("focus", map[string]any{"preventScroll": true})
 	a.render()
-	a.refreshStorage(s)
 	a.touch()
+	if err := a.cleanupExpiryUploads(s); err != nil && s == a.active {
+		a.notify("Could not finish an expiry change. Refresh to retry storage cleanup.", true)
+	}
 }
 
 func (a *app) touch() {

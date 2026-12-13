@@ -3,10 +3,33 @@ export interface BillingEnv {
   CF_BILLING_API_TOKEN?: string;
 }
 
-export interface StorageAllowance {
+interface StorageAllowance {
   remainingGBMonths: number;
   periodStart: string;
   reportedThrough: string;
+}
+
+type BillingIssue = 'not-configured' | 'no-usage' | 'unavailable';
+
+interface R2Charges {
+  amount: number;
+  currency: string;
+  periodStart: string;
+  reportedThrough: string;
+}
+
+type BillingStatus =
+  | (StorageAllowance & { kind: 'allowance' })
+  | { kind: 'bucket'; billing: BillingIssue };
+
+export type StorageStatus = BillingStatus & { storedBytes: number; charges: R2Charges | null };
+
+interface BucketListing {
+  list(options: { cursor?: string }): Promise<{
+    objects: { size: number }[];
+    truncated: boolean;
+    cursor?: string;
+  }>;
 }
 
 interface BillingUsageRow {
@@ -17,17 +40,23 @@ interface BillingUsageRow {
   ConsumedQuantity?: number;
   BillingPeriodStart?: string;
   ChargePeriodEnd?: string;
+  BilledCost?: number;
+  BillingCurrency?: string;
 }
 
 const FREE_STORAGE_GB_MONTHS = 10;
 
-export function storageAllowance(rows: BillingUsageRow[]): StorageAllowance | null {
+function currentR2Rows(rows: BillingUsageRow[]) {
   const r2 = rows.filter((row) => /\br2\b/i.test(`${row.ServiceFamilyName} ${row.ServiceName} ${row.ChargeDescription}`));
   const period = Math.max(...r2.map((row) => Date.parse(row.BillingPeriodStart ?? '')).filter(Number.isFinite));
-  const standardStorage = r2.filter((row) => {
+  return { period, current: r2.filter((row) => Date.parse(row.BillingPeriodStart ?? '') === period) };
+}
+
+export function storageAllowance(rows: BillingUsageRow[]): StorageAllowance | null {
+  const { period, current } = currentR2Rows(rows);
+  const standardStorage = current.filter((row) => {
     const description = `${row.ServiceName} ${row.ChargeDescription}`;
-    return Date.parse(row.BillingPeriodStart ?? '') === period
-      && /\bstorage\b/i.test(description)
+    return /\bstorage\b/i.test(description)
       && !/\b(?:infrequent|ia|operations?)\b/i.test(description)
       && /^gb[- ]months?$/i.test(row.ConsumedUnit?.trim() ?? '');
   });
@@ -50,17 +79,63 @@ export function storageAllowance(rows: BillingUsageRow[]): StorageAllowance | nu
   };
 }
 
-export async function loadStorageAllowance(env: BillingEnv): Promise<StorageAllowance | null> {
+export function reportedR2Charges(rows: BillingUsageRow[]): R2Charges | null {
+  const { period, current } = currentR2Rows(rows);
+  const currency = current[0]?.BillingCurrency;
+  if (!currency || !/^[A-Z]{3}$/.test(currency)) return null;
+  let amount = 0;
+  let through = period;
+  for (const row of current) {
+    const cost = row.BilledCost;
+    const end = Date.parse(row.ChargePeriodEnd ?? '');
+    if (typeof cost !== 'number' || !Number.isFinite(cost) || row.BillingCurrency !== currency || !(end > period)) {
+      return null;
+    }
+    amount += cost;
+    through = Math.max(through, end);
+  }
+  if (!Number.isFinite(amount)) return null;
+  return { amount, currency, periodStart: new Date(period).toISOString(), reportedThrough: new Date(through).toISOString() };
+}
+
+async function loadBillingRows(env: BillingEnv): Promise<BillingUsageRow[] | BillingIssue> {
   const account = env.CF_BILLING_ACCOUNT_ID;
   const token = env.CF_BILLING_API_TOKEN;
-  if (!account || !/^[a-f0-9]{32}$/i.test(account) || !token) return null;
+  if (!account || !token) return 'not-configured';
+  if (!/^[a-f0-9]{32}$/i.test(account)) return 'unavailable';
 
-  const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/billable-usage`, {
-    headers: { Authorization: `Bearer ${token}` },
-    signal: AbortSignal.timeout(8000),
-    redirect: 'error',
-  });
-  if (!response.ok) return null;
-  const data = await response.json() as { success?: boolean; result?: BillingUsageRow[] };
-  return data?.success && Array.isArray(data.result) ? storageAllowance(data.result) : null;
+  try {
+    const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/billable-usage`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(8000),
+      redirect: 'error',
+    });
+    if (!response.ok) return 'unavailable';
+    const data = await response.json() as { success?: boolean; result?: BillingUsageRow[] };
+    if (!data?.success || !Array.isArray(data.result)) return 'unavailable';
+    return data.result;
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function readBucketBytes(bucket: BucketListing): Promise<number> {
+  let storedBytes = 0;
+  let cursor: string | undefined;
+  do {
+    const page = await bucket.list({ cursor });
+    for (const object of page.objects) storedBytes += object.size;
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return storedBytes;
+}
+
+export async function loadStorageStatus(env: BillingEnv, bucket: BucketListing): Promise<StorageStatus> {
+  const [rows, storedBytes] = await Promise.all([loadBillingRows(env), readBucketBytes(bucket)]);
+  if (typeof rows === 'string') return { kind: 'bucket', storedBytes, billing: rows, charges: null };
+  const allowance = storageAllowance(rows);
+  const charges = reportedR2Charges(rows);
+  return allowance
+    ? { kind: 'allowance', ...allowance, storedBytes, charges }
+    : { kind: 'bucket', billing: 'no-usage', storedBytes, charges };
 }

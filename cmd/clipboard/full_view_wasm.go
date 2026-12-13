@@ -84,12 +84,14 @@ func codeBlock(text, language, filename string) js.Value {
 }
 
 func (a *app) renderFullText() {
-	target := node("preview-content")
-	text := a.previewText
 	format := node("text-format").Get("value").String()
 	if format == "auto" {
 		format = a.previewFormat
 	}
+	renderFormattedText(node("preview-content"), a.previewText, a.previewFile, format)
+}
+
+func renderFormattedText(target js.Value, text, filename, format string) {
 	target.Get("dataset").Set("format", format)
 	target.Set("scrollTop", 0)
 	target.Set("scrollLeft", 0)
@@ -124,7 +126,7 @@ func (a *app) renderFullText() {
 			text = source
 			language = hint
 		}
-		target.Call("replaceChildren", codeBlock(text, language, a.previewFile))
+		target.Call("replaceChildren", codeBlock(text, language, filename))
 		return
 	}
 	target.Call("replaceChildren", element("pre", "snippet-text", text))

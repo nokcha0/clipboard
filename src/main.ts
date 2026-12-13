@@ -13,6 +13,7 @@ interface GoRuntime {
 interface ClipboardPlatform {
   store: ClipboardStore;
   readShare: typeof readShare;
+  openPDF: typeof import('./pdf-preview.ts').openPDF;
   vault: typeof vault;
   attachments: typeof attachments;
   readSetting: (key: string) => string;
@@ -72,6 +73,7 @@ try {
   const go = new globalThis.Go();
   globalThis.clipboardPlatform = {
     store: createStore(), readShare, vault, attachments, readSetting, writeSetting,
+    openPDF: async (file) => (await import('./pdf-preview.ts')).openPDF(file),
     formatDate: (ms) => dateFormat.format(ms),
     textBlob: (text) => new Blob([text]),
     typedBlob: (blob, type) => new Blob([blob], { type }),

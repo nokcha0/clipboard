@@ -21,7 +21,7 @@ func readItems(s *session, record js.Value) ([]item, error) {
 	return openItems(record, s.key)
 }
 
-func (a *app) update(s *session, transform func([]item) []item) (bool, error) {
+func (a *app) update(s *session, transform func([]item) ([]item, error)) (bool, error) {
 	if s == nil || s != a.active {
 		return false, nil
 	}
@@ -34,7 +34,14 @@ func (a *app) update(s *session, transform func([]item) []item) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		items = transform(liveItems(items, time.Now().UnixMilli()))
+		now := time.Now().UnixMilli()
+		items = slices.DeleteFunc(items, func(entry item) bool {
+			return entry.CleanupAfter == 0 && entry.expired(now)
+		})
+		items, err = transform(items)
+		if err != nil {
+			return false, err
+		}
 		revision := record.Get("revision").Int()
 		payload, err := await(vault.Call("sealVault", jsJSON(items), s.key, s.salt, revision+1))
 		if err != nil || s != a.active {
@@ -69,15 +76,25 @@ func newItem(kind, title, tier string) item {
 }
 
 func (a *app) saveItem(s *session, entry item, blob js.Value) (bool, error) {
-	message("vault-message", "Encrypting…", false)
-	sealed, err := await(asset.Call("sealAttachment", blob, entry.ID))
+	entry, err := a.uploadItem(s, entry, blob, "vault-message")
 	if err != nil || s != a.active {
 		return false, err
+	}
+	return a.update(s, func(items []item) ([]item, error) {
+		return append([]item{entry}, items...), nil
+	})
+}
+
+func (a *app) uploadItem(s *session, entry item, blob js.Value, status string) (item, error) {
+	message(status, "Encrypting…", false)
+	sealed, err := await(asset.Call("sealAttachment", blob, entry.ID))
+	if err != nil || s != a.active {
+		return item{}, err
 	}
 	entry.AssetKey = sealed.Get("key").String()
 	progress := js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if s == a.active {
-			message("vault-message", fmt.Sprintf("Uploading… %d%%", args[0].Int()), false)
+			message(status, fmt.Sprintf("Uploading… %d%%", args[0].Int()), false)
 		}
 		return nil
 	})
@@ -86,10 +103,7 @@ func (a *app) saveItem(s *session, entry item, blob js.Value) (bool, error) {
 	if err != nil && s == a.active && !isError(err, "SessionExpired") {
 		_, _ = await(store.Call("deleteAttachment", entry.ID, entry.Tier))
 	}
-	if err != nil || s != a.active {
-		return false, err
-	}
-	return a.update(s, func(items []item) []item { return append([]item{entry}, items...) })
+	return entry, err
 }
 
 func (a *app) loadAttachment(s *session, entry item) (js.Value, error) {
@@ -120,13 +134,11 @@ func (a *app) bindWorkspace() {
 			if err != nil || s != a.active {
 				return err
 			}
-			items = liveItems(items, time.Now().UnixMilli())
 			if !slices.Equal(s.items, items) {
 				s.items = items
 				a.render()
 			}
-			a.refreshStorage(s)
-			return nil
+			return a.cleanupExpiryUploads(s)
 		})
 	})
 
@@ -156,6 +168,8 @@ func (a *app) bindWorkspace() {
 	a.bindUpload()
 	a.bindFullView()
 	a.bindShare()
+	a.bindStorageStatus()
+	a.bindExpiry()
 }
 
 func (a *app) paintFileButtons() {
@@ -202,6 +216,33 @@ func (a *app) bindUpload() {
 	listen(input, "change", func(js.Value) {
 		choose(input.Get("files"))
 		input.Set("value", "")
+	})
+	listen(document, "paste", func(event js.Value) {
+		if a.active == nil || !document.Call("querySelector", "dialog[open]").IsNull() {
+			return
+		}
+		transfer := event.Get("clipboardData")
+		if transfer.IsNull() || transfer.IsUndefined() {
+			return
+		}
+		files := transfer.Get("files")
+		if files.Length() == 0 {
+			files = browser.Get("Array").New()
+			items := transfer.Get("items")
+			for i := 0; i < items.Length(); i++ {
+				part := items.Index(i)
+				if part.Get("kind").String() == "file" {
+					if file := part.Call("getAsFile"); !file.IsNull() {
+						files.Call("push", file)
+					}
+				}
+			}
+		}
+		if files.Length() > 0 {
+			event.Call("preventDefault")
+			a.touch()
+			choose(files)
+		}
 	})
 	listen(document, "dragover", func(event js.Value) {
 		transfer := event.Get("dataTransfer")
@@ -251,33 +292,92 @@ func (a *app) bindUpload() {
 	})
 }
 
-func (a *app) refreshStorage(s *session) {
-	a.storageRead++
-	read := a.storageRead
-	go func() {
-		status, err := await(store.Call("storageAllowance"))
-		if s != a.active || read != a.storageRead {
+func (a *app) bindStorageStatus() {
+	dialog := node("status-dialog")
+	dismissOnBackdrop(dialog)
+	onClick("storage-status", func() {
+		s := a.active
+		if s == nil || dialog.Get("open").Bool() {
 			return
 		}
-		if err != nil || status.IsNull() {
-			setStorageMeter("— GB-mo left", "R2 storage allowance unavailable")
-			return
+		for _, id := range []string{"status-stored", "status-charges", "status-allowance"} {
+			node(id).Set("textContent", "—")
+			node(id).Call("removeAttribute", "title")
 		}
-		remaining := status.Get("remainingGBMonths").Int()
-		start, _ := time.Parse(time.RFC3339, status.Get("periodStart").String())
-		end, _ := time.Parse(time.RFC3339, status.Get("reportedThrough").String())
-		text := fmt.Sprintf("%d GB-mo left", remaining)
-		details := fmt.Sprintf("%d of 10 GB-months left for Standard R2 storage. Cycle began %s; metered before %s UTC. Updated daily.",
-			remaining, start.Format("Jan 2"), end.Format("Jan 2"))
-		setStorageMeter(text, details)
-	}()
+		node("status-note").Set("textContent", "Checking storage and billing…")
+		dialog.Call("showModal")
+		a.storageRead++
+		read := a.storageRead
+		go func() {
+			status, err := await(store.Call("storageStatus"))
+			if s != a.active || read != a.storageRead || !dialog.Get("open").Bool() {
+				return
+			}
+			if isError(err, "SessionExpired") {
+				a.goToPIN("Unlock again to continue.")
+				return
+			}
+			if err != nil {
+				node("status-note").Set("textContent", "Could not load storage status. Reopen to try again.")
+				return
+			}
+			paintStorageStatus(status)
+		}()
+	})
 }
 
-func setStorageMeter(text, details string) {
-	meter := node("storage-meter")
-	meter.Set("textContent", text)
-	meter.Set("title", details)
-	meter.Call("setAttribute", "aria-label", details)
+func paintStorageStatus(status js.Value) {
+	stored := node("status-stored")
+	stored.Set("textContent", "Unavailable")
+	if bytes := status.Get("storedBytes"); bytes.Type() == js.TypeNumber {
+		stored.Set("textContent", formatStoredBytes(bytes.Float()))
+		stored.Set("title", fmt.Sprintf("%.0f bytes currently stored", bytes.Float()))
+	}
+	charges, allowance := node("status-charges"), node("status-allowance")
+	charges.Set("textContent", "Unavailable")
+	allowance.Set("textContent", "Unavailable")
+
+	note := ""
+	if status.Get("kind").String() == "allowance" {
+		allowance.Set("textContent", fmt.Sprintf("%d GB-months", status.Get("remainingGBMonths").Int()))
+		note = "Storage " + billingWindow(status) + ". "
+	} else {
+		switch status.Get("billing").String() {
+		case "not-configured":
+			note = "Connect Cloudflare Billing Read to see charges and allowance. "
+		case "no-usage":
+			note = "Cloudflare hasn’t reported Standard storage usage yet. "
+		default:
+			note = "Cloudflare billing data is unavailable. "
+		}
+	}
+	if cost := status.Get("charges"); !cost.IsNull() && !cost.IsUndefined() {
+		amount, currency := cost.Get("amount").Float(), cost.Get("currency").String()
+		text := fmt.Sprintf("%.2f %s", amount, currency)
+		if amount > 0 && amount < 0.01 {
+			text = "<0.01 " + currency
+		}
+		charges.Set("textContent", text)
+		note += "Account-wide R2 charges " + billingWindow(cost) + "; final totals appear on your Cloudflare invoice."
+	}
+	node("status-note").Set("textContent", strings.TrimSpace(note))
+}
+
+func billingWindow(value js.Value) string {
+	start, _ := time.Parse(time.RFC3339, value.Get("periodStart").String())
+	end, _ := time.Parse(time.RFC3339, value.Get("reportedThrough").String())
+	return fmt.Sprintf("since %s, metered before %s UTC", start.UTC().Format("Jan 2"), end.UTC().Format("Jan 2"))
+}
+
+func formatStoredBytes(bytes float64) string {
+	units := [...]string{"B", "KB", "MB", "GB", "TB"}
+	unit := 0
+	for bytes >= 1000 && unit < len(units)-1 {
+		unit++
+		bytes /= 1000
+	}
+	amount := strings.TrimSuffix(fmt.Sprintf("%.1f", bytes), ".0")
+	return amount + " " + units[unit]
 }
 
 func (a *app) clearItems() {
@@ -292,13 +392,13 @@ func (a *app) render() {
 	stop(a.expiryTimer)
 	a.clearItems()
 	now := time.Now()
-	a.active.items = liveItems(a.active.items, now.UnixMilli())
-	node("empty").Set("hidden", len(a.active.items) != 0)
+	items := liveItems(a.active.items, now.UnixMilli())
+	node("empty").Set("hidden", len(items) != 0)
 	var next int64
 	previewExists := false
 	s := a.active
 	var legacy []legacyRow
-	for _, entry := range s.items {
+	for _, entry := range items {
 		previewExists = previewExists || entry.ID == a.previewEntry.ID
 		if heading := a.renderItem(entry); !heading.IsUndefined() {
 			legacy = append(legacy, legacyRow{entry: entry, heading: heading})
@@ -407,6 +507,10 @@ func previewTag(mime string) string {
 	}
 }
 
+func isPDF(name, mime string) bool {
+	return mime == "application/pdf" || strings.HasSuffix(strings.ToLower(name), ".pdf")
+}
+
 func (a *app) renderItem(entry item) js.Value {
 	s := a.active
 	title := entry.Title
@@ -450,6 +554,7 @@ func (a *app) renderItem(entry item) js.Value {
 		actions.Call("append", a.itemButton("Copy", "copy", title, func() { a.copyItem(s, entry) }))
 	}
 	actions.Call("append", a.itemButton("Share", "share", title, func() { a.share(s, entry) }))
+	actions.Call("append", a.itemButton("Change expiry", "clock", title, func() { a.editExpiry(entry) }))
 	actions.Call("append", a.itemButton("Delete", "delete", title, func() { a.deleteItem(s, entry, open.Get("textContent").String()) }))
 	row.Call("append", actions)
 	node("items").Call("append", row)
@@ -484,9 +589,15 @@ func (a *app) download(s *session, entry item) {
 
 func (a *app) clearPreview() {
 	target := node("preview-content")
+	if !a.previewPDF.IsUndefined() {
+		a.previewPDF.Call("close")
+		a.previewPDF = undefined
+	}
 	target.Call("replaceChildren")
 	target.Call("removeAttribute", "data-format")
-	node("preview-heading").Set("textContent", "Full view")
+	heading := node("preview-heading")
+	heading.Set("textContent", "Full view")
+	heading.Call("removeAttribute", "title")
 	node("text-format").Set("value", "auto")
 	node("auto-format").Set("textContent", "Auto")
 	node("text-format").Set("hidden", true)
@@ -513,13 +624,16 @@ func (a *app) preview(s *session, entry item) {
 	if title == "" {
 		title = "Full view"
 	}
-	node("preview-heading").Set("textContent", title)
+	heading := node("preview-heading")
+	heading.Set("textContent", title)
+	heading.Set("title", title)
 	tag := ""
 	format := "plain"
+	pdf := entry.Type == "file" && isPDF(entry.Title, entry.MIME)
 	if entry.Type == "file" {
 		tag = previewTag(entry.MIME)
 		format = ""
-		if tag == "" && entry.Size <= textViewLimit {
+		if !pdf && tag == "" && entry.Size <= textViewLimit {
 			format = fileTextFormat(entry.Title, entry.MIME)
 			a.previewFile = entry.Title
 		}
@@ -529,7 +643,7 @@ func (a *app) preview(s *session, entry item) {
 		node("copy-preview").Set("hidden", false)
 	}
 	dialog.Call("showModal")
-	if format == "" && tag == "" {
+	if !pdf && format == "" && tag == "" {
 		target.Call("append", element("p", "file-view-note", formatSize(int64(entry.Size))+" · Download to open"))
 		return
 	}
@@ -538,6 +652,20 @@ func (a *app) preview(s *session, entry item) {
 		blob, err := a.loadAttachment(s, entry)
 		if err != nil || s != a.active || !dialog.Get("open").Bool() {
 			return err
+		}
+		if pdf {
+			viewer, err := await(platform.Call("openPDF", blob))
+			if err != nil {
+				return err
+			}
+			if s != a.active || !dialog.Get("open").Bool() {
+				viewer.Call("close")
+				return nil
+			}
+			a.previewPDF = viewer
+			target.Call("append", viewer.Get("element"))
+			message("preview-message", "", false)
+			return nil
 		}
 		if format != "" {
 			text, err := await(blob.Call("text"))
@@ -602,14 +730,12 @@ func (a *app) deleteItem(s *session, entry item, title string) {
 		return
 	}
 	a.run("vault-message", func() error {
-		saved, err := a.update(s, func(items []item) []item {
-			kept := make([]item, 0, len(items))
-			for _, current := range items {
-				if current.ID != entry.ID {
-					kept = append(kept, current)
-				}
+		saved, err := a.update(s, func(items []item) ([]item, error) {
+			index := slices.Index(items, entry)
+			if index < 0 {
+				return nil, errors.New("the item expired or changed elsewhere; refresh and try again")
 			}
-			return kept
+			return slices.Delete(items, index, index+1), nil
 		})
 		if !saved {
 			return err

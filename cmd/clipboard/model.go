@@ -20,6 +20,8 @@ type item struct {
 	AssetKey string `json:"assetKey"`
 	Tier     string `json:"tier"`
 	Expires  int64  `json:"expires"`
+	// CleanupAfter marks an upload reserved for an expiry change or retired by one.
+	CleanupAfter int64 `json:"cleanupAfter,omitempty"`
 }
 
 func textExcerpt(text string) string {
@@ -42,7 +44,7 @@ func (i item) expired(now int64) bool {
 func liveItems(items []item, now int64) []item {
 	live := make([]item, 0, len(items))
 	for _, entry := range items {
-		if !entry.expired(now) {
+		if entry.CleanupAfter == 0 && !entry.expired(now) {
 			live = append(live, entry)
 		}
 	}

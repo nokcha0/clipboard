@@ -11,7 +11,6 @@
   <body>
     <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
       <symbol id="i-clipboard" viewBox="0 0 24 24"><path d="M9 5H6a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-3"/><rect x="8" y="2" width="8" height="5" rx="1.5"/><path d="M8 12h8m-8 4h5"/></symbol>
-      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="11" rx="2"/><path d="M8 11V7a4 4 0 1 1 8 0v4m-4 5v2"/></symbol>
       <symbol id="i-backspace" viewBox="0 0 24 24"><path d="M21 5H9l-6 7 6 7h12V5Z"/><path d="m12 9 6 6m0-6-6 6"/></symbol>
       <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6m2-11v5h-5"/></symbol>
       <symbol id="i-unlock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="11" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.8-1.2M12 16v2"/></symbol>
@@ -21,6 +20,7 @@
       <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
       <symbol id="i-delete" viewBox="0 0 24 24"><path d="M4 6h16M9 6V3h6v3M6 6l1 14h10l1-14M10 10v6m4-6v6"/></symbol>
       <symbol id="i-share" viewBox="0 0 24 24"><path d="M10 13a4 4 0 0 0 6 .5l3-3a4 4 0 1 0-5.7-5.7l-1.7 1.7m.4 4.5a4 4 0 0 0-6-.5l-3 3a4 4 0 0 0 5.7 5.7l1.7-1.7"/></symbol>
+      <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
     </svg>
 
     <div class="shell">
@@ -30,9 +30,8 @@
           Clipboard
         </h1>
         <div class="header-actions" id="session-actions" hidden>
-          <output class="storage-meter" id="storage-meter" aria-label="R2 storage allowance unavailable" title="R2 storage allowance unavailable">— GB-mo left</output>
           <button type="button" class="icon-button" id="refresh" aria-label="Refresh" title="Refresh"><svg><use href="#i-refresh"/></svg></button>
-          <button type="button" class="icon-button" id="lock" aria-label="Lock" title="Lock"><svg><use href="#i-lock"/></svg></button>
+          <button type="button" class="secondary" id="storage-status" aria-haspopup="dialog">Status</button>
         </div>
       </header>
 
@@ -62,7 +61,7 @@
                 </select>
               </label>
               <fieldset class="form-stack" data-busy>
-                <button type="button" class="dropzone" id="choose-file" aria-label="Choose file"><svg aria-hidden="true"><use href="#i-upload"/></svg><span class="drag-copy">Drop a file</span></button>
+                <button type="button" class="dropzone" id="choose-file" aria-label="Choose file"><svg aria-hidden="true"><use href="#i-upload"/></svg><span class="drag-copy">Drop or paste a file</span></button>
                 <input id="file" type="file" hidden />
                 <div class="upload-row">
                   <div class="file-selection" role="status" aria-live="polite">
@@ -90,6 +89,52 @@
             <ul class="items" id="items" aria-label="Saved items"></ul>
           </section>
           <p class="message toast" id="vault-message" role="status"></p>
+          <dialog id="expiry-dialog" aria-labelledby="expiry-heading">
+            <h2 id="expiry-heading">Change expiry</h2>
+            <p class="file-meta" id="current-expiry"></p>
+            <form id="expiry-form">
+              <fieldset class="form-stack" data-busy>
+                <label class="expiry-control">New expiry
+                  <select name="tier">
+                    <option value="1d">1 day from now</option>
+                    <option value="7d">7 days from now</option>
+                    <option value="30d">30 days from now</option>
+                    <option value="never">Never</option>
+                  </select>
+                </label>
+                <p class="file-meta">Existing share links will stop working. You can create a new link after saving.</p>
+                <div class="composer-actions">
+                  <button type="button" id="cancel-expiry">Cancel</button>
+                  <button class="primary">Save expiry</button>
+                </div>
+              </fieldset>
+            </form>
+            <p class="message" id="expiry-message" role="status"></p>
+          </dialog>
+          <dialog class="status-dialog" id="status-dialog" aria-labelledby="status-heading">
+            <div class="dialog-heading">
+              <h2 id="status-heading">Storage &amp; billing</h2>
+              <form method="dialog"><button class="icon-button" aria-label="Close status"><svg aria-hidden="true"><use href="#i-close"/></svg></button></form>
+            </div>
+            <div class="status-readout" aria-live="polite">
+              <dl>
+                <dt>Clipboard bucket</dt><dd id="status-stored">—</dd>
+                <dt>Reported R2 charges</dt><dd id="status-charges">—</dd>
+                <dt>Free storage left</dt><dd id="status-allowance">—</dd>
+              </dl>
+              <p id="status-note" class="file-meta"></p>
+            </div>
+            <section class="status-guide" aria-labelledby="status-free">
+              <h3 id="status-free">Stay within the free tier</h3>
+              <p>R2 Standard includes 10 GB-months, 1M Class A operations (writes and lists), and 10M Class B operations (reads) per month across your account.</p>
+              <p>Keep storage in Standard, set expiries for large files, and watch read counts on busy share links. Storage billing uses daily peaks.</p>
+              <p>Set a low Cloudflare budget alert for email notice. Alerts don’t cap spending.</p>
+              <div class="status-links">
+                <a href="https://dash.cloudflare.com/?to=/:account/billing/billable-usage">Cloudflare billing</a>
+                <a href="https://developers.cloudflare.com/r2/pricing/">R2 pricing</a>
+              </div>
+            </section>
+          </dialog>
           <dialog class="preview-dialog" id="preview-dialog" aria-labelledby="preview-heading">
             <div class="dialog-heading">
               <h2 id="preview-heading">Full view</h2>

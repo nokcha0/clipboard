@@ -1,6 +1,7 @@
 import type { VaultPayload, VaultRecord } from '../crypto.ts';
 import { MAX_PART, PART_BYTES, type Tier } from '../transfer.ts';
 import { openShare, sealShare, shareURL, unavailable, type ShareItem } from '../share.ts';
+import type { StorageStatus } from '../../worker/allowance.ts';
 
 const origin = (import.meta.env.VITE_CLIPBOARD_API ?? '').trim().replace(/\/$/, '');
 
@@ -50,17 +51,11 @@ interface Session {
   secret: string;
 }
 
-interface StorageAllowance {
-  remainingGBMonths: number;
-  periodStart: string;
-  reportedThrough: string;
-}
-
 export interface ClipboardStore {
   unlock(pin: string): Promise<string>;
   lock(): void;
   load(): Promise<VaultRecord | null>;
-  storageAllowance(): Promise<StorageAllowance | null>;
+  storageStatus(): Promise<StorageStatus>;
   save(revision: number, payload: VaultPayload): Promise<void>;
   putAttachment(
     id: string, tier: Tier, blob: Blob, expiry: number, progress: (percent: number) => void,
@@ -118,9 +113,9 @@ export function createStore(): ClipboardStore {
       const response = await check(await request('/vault'));
       return await response.json() as VaultRecord | null;
     },
-    async storageAllowance(): Promise<StorageAllowance | null> {
-      const response = await check(await request('/allowance'));
-      return await response.json() as StorageAllowance | null;
+    async storageStatus(): Promise<StorageStatus> {
+      const response = await check(await request('/storage-status'));
+      return await response.json() as StorageStatus;
     },
     async save(revision: number, payload: VaultPayload): Promise<void> {
       await check(await send('/vault', 'PUT', { revision, payload }));

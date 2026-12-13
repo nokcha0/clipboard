@@ -14,7 +14,7 @@ func clearShare() {
 	message("share-message", "", false)
 }
 
-func copyShareValue(value, status string, visible func() bool) {
+func copyShareValue(value, status string, visible func() bool, copied func()) {
 	pending := platform.Call("copy", value)
 	go func() {
 		_, err := await(pending)
@@ -25,6 +25,9 @@ func copyShareValue(value, status string, visible func() bool) {
 			message(status, "Could not copy.", true)
 		} else {
 			message(status, "Copied.", false)
+			if copied != nil {
+				copied()
+			}
 		}
 	}()
 }
@@ -42,6 +45,15 @@ func (a *app) bindShare() {
 		link := input.Get("value").String()
 		copyShareValue(link, "share-message", func() bool {
 			return dialog.Get("open").Bool() && input.Get("value").String() == link
+		}, func() {
+			if !browser.Call("matchMedia", "(prefers-reduced-motion: reduce)").Get("matches").Bool() {
+				node("copy-share").Call("animate", jsJSON([]map[string]string{
+					{"transform": "scale(1)"},
+					{"transform": "scale(0.94)"},
+					{"transform": "scale(1.04)"},
+					{"transform": "scale(1)"},
+				}), 280)
+			}
 		})
 	})
 }
@@ -73,10 +85,10 @@ func showShared() {
 	}
 
 	title, kind, mime := shared.Get("title").String(), shared.Get("type").String(), shared.Get("mime").String()
-	if title == "" {
-		title = "Shared text"
+	if title != "" {
+		node("shared-title").Set("textContent", title)
+		node("shared-title").Set("hidden", false)
 	}
-	node("shared-title").Set("textContent", title)
 	expires := int64(shared.Get("expires").Float())
 	node("shared-expiry").Set("textContent", expiryLabel(expires))
 
@@ -84,17 +96,22 @@ func showShared() {
 	actions := node("shared-actions")
 	active := true
 	mediaURL := ""
+	pdfViewer := undefined
 	checkExpiry := func() bool {
 		if active && expires != 0 && expires <= time.Now().UnixMilli() {
 			active = false
 			content.Call("replaceChildren")
 			content.Set("hidden", true)
 			actions.Set("hidden", true)
-			node("shared-title").Set("textContent", "Shared item")
+			node("shared-title").Set("hidden", true)
 			node("shared-expiry").Set("textContent", "Expired")
 			message("shared-message", "This link expired or is no longer available.", true)
 			if mediaURL != "" {
 				browser.Get("URL").Call("revokeObjectURL", mediaURL)
+			}
+			if !pdfViewer.IsUndefined() {
+				pdfViewer.Call("close")
+				pdfViewer = undefined
 			}
 		}
 		return active
@@ -135,14 +152,21 @@ func showShared() {
 	})
 	onClick("shared-copy-link", func() {
 		if checkExpiry() {
-			copyShareValue(location.Get("href").String(), "shared-message", checkExpiry)
+			copyShareValue(location.Get("href").String(), "shared-message", checkExpiry, nil)
 		}
 	})
 
 	tag := previewTag(mime)
+	pdf := kind == "file" && isPDF(title, mime)
 	size := int64(shared.Get("size").Float())
-	text := kind == "text" || (tag == "" && size <= textViewLimit && fileTextFormat(title, mime) != "")
-	if !text && tag == "" {
+	format, filename := "", ""
+	if kind == "text" {
+		format = "plain"
+	} else if !pdf && tag == "" && size <= textViewLimit {
+		filename = title
+		format = fileTextFormat(filename, mime)
+	}
+	if !pdf && format == "" && tag == "" {
 		message("shared-message", formatSize(size), false)
 		return
 	}
@@ -154,7 +178,21 @@ func showShared() {
 		message("shared-message", err.Error(), true)
 		return
 	}
-	if text {
+	if pdf {
+		viewer, err := await(platform.Call("openPDF", blob))
+		if !checkExpiry() {
+			if err == nil {
+				viewer.Call("close")
+			}
+			return
+		}
+		if err != nil {
+			message("shared-message", err.Error(), true)
+			return
+		}
+		pdfViewer = viewer
+		content.Call("append", viewer.Get("element"))
+	} else if format != "" {
 		value, err := await(blob.Call("text"))
 		if !checkExpiry() {
 			return
@@ -164,11 +202,26 @@ func showShared() {
 			return
 		}
 		body := value.String()
-		content.Call("append", element("pre", "snippet-text", body))
+		if format == "plain" {
+			format = detectTextFormat(body)
+		}
+		selector := node("shared-text-format")
+		node("shared-auto-format").Set("textContent", "Auto("+textFormatLabel(format)+")")
+		selector.Set("hidden", false)
+		renderFormattedText(content, body, filename, format)
+		listen(selector, "change", func(js.Value) {
+			if checkExpiry() {
+				selected := selector.Get("value").String()
+				if selected == "auto" {
+					selected = format
+				}
+				renderFormattedText(content, body, filename, selected)
+			}
+		})
 		node("shared-copy-text").Set("hidden", false)
 		onClick("shared-copy-text", func() {
 			if checkExpiry() {
-				copyShareValue(body, "shared-message", checkExpiry)
+				copyShareValue(body, "shared-message", checkExpiry, nil)
 			}
 		})
 	} else {

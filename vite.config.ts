@@ -1,4 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
 import { defineConfig, loadEnv } from 'vite';
+
+const require = createRequire(import.meta.url);
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd());
@@ -18,12 +23,25 @@ export default defineConfig(({ mode }) => {
     server: { proxy: { '/api': 'http://127.0.0.1:8787' } },
     preview: { allowedHosts: true, proxy: { '/api': 'http://127.0.0.1:8787' } },
     plugins: [{
+      name: 'pdfium-notices',
+      apply: 'build',
+      generateBundle() {
+        const packageDir = dirname(require.resolve('@hyzyla/pdfium/package.json'));
+        const license = (name: string) => readFileSync(join(packageDir, name), 'utf8');
+        this.emitFile({
+          type: 'asset',
+          fileName: 'pdfium-notices.txt',
+          source: `${license('LICENSE.md')}\n\n${license('THIRD_PARTY_NOTICES.md')}`,
+        });
+      },
+    }, {
       name: 'clipboard-csp',
       apply: 'build',
       transformIndexHtml() {
         const content = [
           "default-src 'self'", "script-src 'self' 'wasm-unsafe-eval'", "object-src 'none'",
-            "base-uri 'none'", "form-action 'none'", "img-src 'self' blob:", "media-src 'self' blob:",
+          "base-uri 'none'", "form-action 'none'", "img-src 'self' blob:", "media-src 'self' blob:",
+          "worker-src 'self' blob:",
           `connect-src 'self'${origin}`,
         ].join('; ');
         return [{ tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content }, injectTo: 'head-prepend' }];
