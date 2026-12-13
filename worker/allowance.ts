@@ -111,7 +111,8 @@ async function loadBillingRows(env: BillingEnv): Promise<BillingUsageRow[] | Bil
     const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/billable-usage`, {
       headers: { Authorization: `Bearer ${token}` },
       signal,
-      redirect: 'error',
+      // Keep credentials on this host without requiring the fetch_redirect_error flag.
+      redirect: 'manual',
     });
     if (response.status === 401 || response.status === 403) return 'access-denied';
     if (!response.ok) return 'unavailable';

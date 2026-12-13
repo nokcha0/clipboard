@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-test('the Worker collects expired objects, preserves extensions, and retains successful unlocks', async (t) => {
+test('the Worker reads billing, preserves extended shares, and retains successful unlocks', async (t) => {
   const wrangler = await realpath(process.env.CLIPBOARD_WRANGLER);
   const { Miniflare, convertV4MiniflareOptions } = createRequire(wrangler)('miniflare');
   const directory = await mkdtemp(join(tmpdir(), 'clipboard-worker-test-'));
@@ -16,6 +16,19 @@ test('the Worker collects expired objects, preserves extensions, and retains suc
     env: { ...process.env, WRANGLER_SEND_METRICS: 'false', WRANGLER_HIDE_BANNER: 'true' },
   });
   const operatorKey = 'ab'.repeat(32);
+  const billingAccount = '12'.repeat(16);
+  const billingPath = `https://api.cloudflare.com/client/v4/accounts/${billingAccount}/billable-usage`;
+  let billingResponse = () => Response.json({ success: true, result: [{
+    ServiceName: 'R2 Storage',
+    ChargeDescription: 'Standard Storage',
+    ConsumedQuantity: 1,
+    ConsumedUnit: 'GB-months',
+    BillingPeriodStart: '2026-12-01T00:00:00Z',
+    ChargePeriodEnd: '2026-12-12T00:00:00Z',
+    BilledCost: 0,
+    BillingCurrency: 'USD',
+  }] });
+  let billingRequests = 0;
   const runtime = new Miniflare(convertV4MiniflareOptions({
     unsafeTriggerHandlers: true,
     workers: [{
@@ -23,10 +36,18 @@ test('the Worker collects expired objects, preserves extensions, and retains suc
       compatibilityDate: '2026-12-11',
       durableObjects: { PIN_GATE: { className: 'PINGate', useSQLite: true } },
       r2Buckets: ['BUCKET'],
+      outboundService(request) {
+        billingRequests++;
+        assert.equal(request.url, billingPath);
+        assert.equal(request.headers.get('Authorization'), 'Bearer test-billing-token');
+        return billingResponse();
+      },
       bindings: {
         CLIPBOARD_MASTER_KEY: 'cd'.repeat(32),
         CLIPBOARD_INITIAL_PIN: '123456',
         CLIPBOARD_RECOVERY_KEY: operatorKey,
+        CF_BILLING_ACCOUNT_ID: billingAccount,
+        CF_BILLING_API_TOKEN: 'test-billing-token',
       },
     }],
   }));
@@ -37,6 +58,14 @@ test('the Worker collects expired objects, preserves extensions, and retains suc
   assert.equal(unlock.status, 200);
   const { token } = await unlock.json();
   const auth = { Authorization: `Bearer ${token}` };
+  const billing = async () => (await request('/api/storage-status?summary=1', { headers: auth })).json();
+  const status = await billing();
+  assert.equal(status.kind, 'allowance', JSON.stringify(status));
+  assert.equal(status.remainingGBMonths, 9);
+  assert.equal(status.charges.amount, 0);
+  billingResponse = () => Response.redirect('https://example.com/billing', 302);
+  assert.equal((await billing()).billing, 'unavailable');
+  assert.equal(billingRequests, 2);
   const bucket = await runtime.getR2Bucket('BUCKET');
   const gone = `7d/${crypto.randomUUID()}`;
   const kept = `7d/${crypto.randomUUID()}`;
