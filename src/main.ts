@@ -4,6 +4,8 @@ import wasmURL from './generated/clipboard.wasm?url';
 import * as vault from './crypto.ts';
 import * as attachments from './attachments.ts';
 import { createStore, readShare, type ClipboardStore } from './storage/r2.ts';
+import { bindViewLayout } from './view-layout.ts';
+import { fetchWasm, wasmBytes } from './wasm.ts';
 
 interface GoRuntime {
   importObject: WebAssembly.Imports;
@@ -23,6 +25,7 @@ interface ClipboardPlatform {
   typedBlob: (blob: Blob, type: string) => Blob;
   copy: (text: string) => Promise<void>;
   copyAttachment: (pending: Promise<Blob>) => Promise<void>;
+  readClipboardFiles: () => Promise<File[]>;
 }
 
 declare global {
@@ -60,20 +63,55 @@ function writeSetting(key: string, value: string): boolean {
   }
 }
 
-try {
+async function readClipboardFiles(): Promise<File[]> {
+  try {
+    const items = await navigator.clipboard.read();
+    const files: File[] = [];
+    for (const item of items) {
+      const type = item.types.find((mime) => /^(image|audio|video)\//.test(mime) || mime === 'application/pdf');
+      if (!type) continue;
+      const blob = await item.getType(type);
+      const extension = type.split('/')[1].split('+')[0];
+      files.push(new File([blob], `pasted.${extension}`, { type }));
+    }
+    return files;
+  } catch {
+    throw new Error('Could not read the clipboard. Try your device’s Paste command or choose a file.');
+  }
+}
+
+async function loadFrontend() {
+  const [response] = await Promise.all([
+    fetchWasm(wasmURL),
+    loadScript(goRuntimeURL),
+  ]);
+  const go = new globalThis.Go();
+  const { instance } = response.headers.get('content-type')?.split(';')[0] === 'application/wasm'
+    ? await WebAssembly.instantiateStreaming(response, go.importObject)
+    : await WebAssembly.instantiate(await wasmBytes(response), go.importObject);
+  return { go, instance };
+}
+
+async function openPDF(file: Blob, scrollRoot?: HTMLElement) {
+  const viewer = await import('./pdf-preview.ts').catch(() => {
+    throw new Error('Could not load the PDF viewer. Reload the page or download the PDF.');
+  });
+  return viewer.openPDF(file, scrollRoot);
+}
+
+async function start() {
   if (!globalThis.isSecureContext || !globalThis.crypto?.subtle) {
     throw new Error('Open the clipboard over HTTPS or localhost to use encryption.');
   }
-  const [response] = await Promise.all([
-    fetch(wasmURL),
-    loadScript(goRuntimeURL),
-  ]);
-  if (!response.ok) throw new Error('Could not load the Go/WASM frontend.');
-
-  const go = new globalThis.Go();
+  const frontend = await loadFrontend().catch(() => {
+    window.dispatchEvent(new Event('clipboard:startup-error'));
+    return null;
+  });
+  if (!frontend) return;
+  bindViewLayout();
   globalThis.clipboardPlatform = {
-    store: createStore(), readShare, vault, attachments, readSetting, writeSetting,
-    openPDF: async (file) => (await import('./pdf-preview.ts')).openPDF(file),
+    store: createStore(), readShare, vault, attachments, readSetting, writeSetting, readClipboardFiles,
+    openPDF,
     formatDate: (ms) => dateFormat.format(ms),
     textBlob: (text) => new Blob([text]),
     typedBlob: (blob, type) => new Blob([blob], { type }),
@@ -86,10 +124,12 @@ try {
       return navigator.clipboard.writeText(await (await text).text());
     },
   };
-  const { instance } = response.headers.get('content-type')?.split(';')[0] === 'application/wasm'
-    ? await WebAssembly.instantiateStreaming(response, go.importObject)
-    : await WebAssembly.instantiate(await response.arrayBuffer(), go.importObject);
-  await go.run(instance);
+  window.dispatchEvent(new Event('clipboard:startup-ready'));
+  await frontend.go.run(frontend.instance);
+}
+
+try {
+  await start();
 } catch (error) {
   const message = document.getElementById('pin-message') ?? document.getElementById('shared-message');
   if (!message) throw error;

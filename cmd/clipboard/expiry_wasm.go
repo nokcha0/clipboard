@@ -13,16 +13,10 @@ const retiredUpload = 1
 
 func (a *app) bindExpiry() {
 	dialog := node("expiry-dialog")
-	onClick("cancel-expiry", func() { dialog.Call("close") })
-	listen(dialog, "cancel", func(event js.Value) {
-		if a.busy {
-			event.Call("preventDefault")
-		}
-	})
-	listen(dialog, "close", func(js.Value) {
-		if !dialog.Get("open").Bool() {
-			a.expiryEntry = item{}
-		}
+	bindDialog(dialog, func() {
+		a.expiryEntry = item{}
+	}, func() bool {
+		return !a.busy
 	})
 	formSubmit("expiry-form", func(form js.Value) {
 		s, entry := a.active, a.expiryEntry
@@ -61,7 +55,8 @@ func (a *app) editExpiry(entry item) {
 	node("current-expiry").Set("textContent", expiryLabel(entry.Expires))
 	field(node("expiry-form"), "tier").Set("value", entry.Tier)
 	message("expiry-message", "", false)
-	node("expiry-dialog").Call("showModal")
+	dialog := node("expiry-dialog")
+	showDialog(dialog)
 }
 
 func (a *app) changeExpiry(s *session, original item, tier string) (bool, error) {

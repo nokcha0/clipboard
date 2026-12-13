@@ -22,7 +22,8 @@ type BillingStatus =
   | (StorageAllowance & { kind: 'allowance' })
   | { kind: 'bucket'; billing: BillingIssue };
 
-export type StorageStatus = BillingStatus & { storedBytes: number; charges: R2Charges | null };
+export type StorageBilling = BillingStatus & { charges: R2Charges | null };
+export type StorageStatus = StorageBilling & { storedBytes: number };
 
 interface BucketListing {
   list(options: { cursor?: string }): Promise<{
@@ -130,12 +131,17 @@ async function readBucketBytes(bucket: BucketListing): Promise<number> {
   return storedBytes;
 }
 
-export async function loadStorageStatus(env: BillingEnv, bucket: BucketListing): Promise<StorageStatus> {
-  const [rows, storedBytes] = await Promise.all([loadBillingRows(env), readBucketBytes(bucket)]);
-  if (typeof rows === 'string') return { kind: 'bucket', storedBytes, billing: rows, charges: null };
+export async function loadStorageBilling(env: BillingEnv): Promise<StorageBilling> {
+  const rows = await loadBillingRows(env);
+  if (typeof rows === 'string') return { kind: 'bucket', billing: rows, charges: null };
   const allowance = storageAllowance(rows);
   const charges = reportedR2Charges(rows);
   return allowance
-    ? { kind: 'allowance', ...allowance, storedBytes, charges }
-    : { kind: 'bucket', billing: 'no-usage', storedBytes, charges };
+    ? { kind: 'allowance', ...allowance, charges }
+    : { kind: 'bucket', billing: 'no-usage', charges };
+}
+
+export async function loadStorageStatus(env: BillingEnv, bucket: BucketListing): Promise<StorageStatus> {
+  const [billing, storedBytes] = await Promise.all([loadStorageBilling(env), readBucketBytes(bucket)]);
+  return { ...billing, storedBytes };
 }

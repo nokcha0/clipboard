@@ -7,38 +7,33 @@ import (
 	"syscall/js"
 )
 
-func dismissOnBackdrop(dialog js.Value) {
-	outside := func(event js.Value) bool {
-		if !event.Get("target").Equal(dialog) {
-			return false
-		}
-		bounds := dialog.Call("getBoundingClientRect")
-		x, y := event.Get("clientX").Float(), event.Get("clientY").Float()
-		return x < bounds.Get("left").Float() || x >= bounds.Get("right").Float() ||
-			y < bounds.Get("top").Float() || y >= bounds.Get("bottom").Float()
-	}
-	startedOutside := false
-	listen(dialog, "pointerdown", func(event js.Value) { startedOutside = outside(event) })
-	listen(dialog, "click", func(event js.Value) {
-		if startedOutside && outside(event) {
-			dialog.Call("close")
-		}
-		startedOutside = false
-	})
-}
-
 func (a *app) bindFullView() {
 	dialog := node("preview-dialog")
-	dismissOnBackdrop(dialog)
-	listen(dialog, "close", func(js.Value) {
-		if !dialog.Get("open").Bool() {
-			a.clearPreview()
+	bindDialog(dialog, a.clearPreview, nil)
+	onClick("download-preview", func() {
+		if a.active != nil && !a.busy && a.previewEntry.ID != "" {
+			a.download(a.active, a.previewEntry)
 		}
 	})
 	onClick("share-preview", func() {
-		if a.active != nil && a.previewEntry.ID != "" {
+		if a.active != nil && !a.busy && a.previewEntry.ID != "" {
 			a.share(a.active, a.previewEntry)
 		}
+	})
+	onClick("change-expiry-preview", func() {
+		if a.active != nil && !a.busy && a.previewEntry.ID != "" {
+			a.editExpiry(a.previewEntry)
+		}
+	})
+	onClick("delete-preview", func() {
+		if a.active == nil || a.busy || a.previewEntry.ID == "" {
+			return
+		}
+		title := a.previewEntry.Title
+		if title == "" {
+			title = "snippet"
+		}
+		a.confirmDelete(a.active, a.previewEntry, title)
 	})
 	listen(node("text-format"), "change", func(js.Value) {
 		a.renderFullText()

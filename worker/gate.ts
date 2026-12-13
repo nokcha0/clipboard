@@ -1,4 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
+import { ActivityLog } from './activity.ts';
+import type { ActivityEvent, LoginOutcome } from '../src/activity.ts';
 
 const encoder = new TextEncoder();
 const AUTH = 'auth-v3';
@@ -53,12 +55,14 @@ export interface GateEnv {
 
 export interface UnlockResult {
   status: number;
+  outcome: LoginOutcome;
   token?: string;
   secret?: string;
   retryAfter?: number;
 }
 
 export class PINGate extends DurableObject<GateEnv> {
+  private activity?: ActivityLog;
   private hmac: Promise<CryptoKey> | undefined;
   private hkdf: Promise<CryptoKey> | undefined;
 
@@ -150,12 +154,12 @@ export class PINGate extends DurableObject<GateEnv> {
   }
 
   async unlock(pin: unknown): Promise<UnlockResult> {
-    if (typeof pin !== 'string' || !IS_PIN.test(pin)) return { status: 401 };
+    if (typeof pin !== 'string' || !IS_PIN.test(pin)) return { status: 401, outcome: 'invalid' };
     return this.ctx.blockConcurrencyWhile(async () => {
       const state = await this.state();
       const now = Date.now();
       if (state.until > now) {
-        return { status: 429, retryAfter: Math.ceil((state.until - now) / 1000) };
+        return { status: 429, outcome: 'locked', retryAfter: Math.ceil((state.until - now) / 1000) };
       }
       const valid = await crypto.subtle.verify(
         'HMAC', await this.key(), state.verifier, encoder.encode(`${PIN_CONTEXT}/${pin}`),
@@ -167,7 +171,7 @@ export class PINGate extends DurableObject<GateEnv> {
           : Math.min(900, 30 * 2 ** Math.min(5, state.failures - 2));
         state.until = now + retryAfter * 1000;
         await this.ctx.storage.put(AUTH, state);
-        return { status: retryAfter ? 429 : 401, retryAfter };
+        return { status: retryAfter ? 429 : 401, outcome: 'incorrect', retryAfter };
       }
 
       const contentKey = await this.openContentKey(state);
@@ -179,8 +183,24 @@ export class PINGate extends DurableObject<GateEnv> {
       state.failures = 0;
       state.until = 0;
       await this.ctx.storage.put(AUTH, state);
-      return { status: 200, token, secret: `clip1_${base64url(contentKey)}` };
+      return { status: 200, outcome: 'success', token, secret: `clip1_${base64url(contentKey)}` };
     });
+  }
+
+  private activityLog(): ActivityLog {
+    return this.activity ??= new ActivityLog(this.ctx.storage);
+  }
+
+  appendActivity(event: ActivityEvent): Promise<void> {
+    return this.ctx.blockConcurrencyWhile(() => this.activityLog().append(event));
+  }
+
+  listActivity(): ActivityEvent[] {
+    return this.activityLog().list();
+  }
+
+  async alarm(): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(() => this.activityLog().purge());
   }
 
   private async hash(token: string): Promise<string> {

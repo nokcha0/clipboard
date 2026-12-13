@@ -36,10 +36,13 @@ type app struct {
 	previewPDF    js.Value
 	previewEntry  item
 	expiryEntry   item
+	deleteEntry   item
 	previewText   string
 	previewFile   string
 	previewFormat string
 	storageRead   uint64
+	activityRead  uint64
+	shareEntry    item
 }
 
 func main() {
@@ -89,10 +92,11 @@ func forNodes(selector string, visit func(js.Value)) {
 
 func (a *app) setBusy(busy bool) {
 	a.busy = busy
-	forNodes("[data-busy], #items button, #refresh, #share-preview", func(value js.Value) {
+	forNodes("[data-busy], #items button, #refresh, #share-preview, #download-preview, #change-expiry-preview, #delete-preview", func(value js.Value) {
 		value.Set("disabled", busy)
 	})
 	a.paintFileButtons()
+	a.paintTextButton()
 	a.paintPIN()
 }
 
@@ -147,12 +151,9 @@ func (a *app) goToPIN(text string) {
 	clearShare()
 	a.clearPreview()
 	a.expiryEntry = item{}
-	a.setFile(undefined)
-	node("expiry").Set("value", "7d")
-	node("choose-file").Call("removeAttribute", "data-dragging")
-	node("snippet-form").Call("reset")
+	a.clearDelete()
+	a.resetComposer()
 	a.notify("", false)
-	node("pin-guide").Set("textContent", "")
 	a.clearItems()
 	node("empty").Set("hidden", false)
 	message("pin-message", text, false)
@@ -169,7 +170,6 @@ func (a *app) continuePIN() {
 	}
 	pin := a.pin
 	a.pin = ""
-	node("pin-guide").Set("textContent", "")
 	generation := a.generation
 	a.run("pin-message", func() error {
 		secret, err := await(store.Call("unlock", pin))
@@ -244,7 +244,6 @@ func (a *app) setPIN(pin string) {
 		return
 	}
 	a.pin = pin[:min(32, len(pin))]
-	node("pin-guide").Set("textContent", "PIN entry updated.")
 	message("pin-message", "", false)
 	a.paintPIN()
 }
@@ -318,6 +317,8 @@ func (a *app) enter(s *session) {
 	node("pin-view").Set("hidden", true)
 	node("vault-view").Set("hidden", false)
 	node("session-actions").Set("hidden", false)
+	node("storage-left").Set("textContent", storageUnavailable)
+	a.refreshStorage(a.active, false)
 	node("saved").Call("focus", map[string]any{"preventScroll": true})
 	a.render()
 	a.touch()

@@ -1,6 +1,8 @@
 import { ITEM_ID_PATTERN, MAX_PART, PART_BYTES, RETENTION_DAYS, TIER_PATTERN, type Tier } from '../src/transfer.ts';
 import { PINGate, type GateEnv } from './gate.ts';
-import { loadStorageStatus, type BillingEnv } from './allowance.ts';
+import { loadStorageBilling, loadStorageStatus, type BillingEnv } from './allowance.ts';
+import { activityVisit } from './activity.ts';
+import type { ActivityEvent, ActivityKind, LoginOutcome } from '../src/activity.ts';
 
 export { PINGate };
 
@@ -209,14 +211,37 @@ async function item(
   return new Response(null, { status: 204 });
 }
 
-async function route(request: Request, env: Env, url: URL): Promise<Response> {
+function recordActivity(ctx: ExecutionContext, env: Env, kind: ActivityKind, event: ActivityEvent): void {
+  ctx.waitUntil(env.PIN_GATE.getByName(`activity:${kind}`).appendActivity(event).catch(() => {
+    console.error(`Could not record Clipboard ${kind} activity.`);
+  }));
+}
+
+async function route(request: Request, env: Env, url: URL, ctx: ExecutionContext): Promise<Response> {
   const share = url.pathname.match(SHARE_PATH);
-  if (share) return publicShare(request, env.BUCKET, share);
+  if (share) {
+    const response = await publicShare(request, env.BUCKET, share);
+    // Count the authorized metadata open once, never the attachment chunks.
+    if (response.ok && share[3] === undefined) {
+      recordActivity(ctx, env, 'shares', { time: Date.now(), item: share[2], ...activityVisit(request) });
+    }
+    return response;
+  }
   const gate = env.PIN_GATE.getByName('web-clipboard');
   if (url.pathname === '/api/unlock' && request.method === 'POST') {
-    const { pin } = (await jsonBody(request, 256) ?? {}) as { pin?: unknown };
-    const { status, ...body } = await gate.unlock(pin);
-    return Response.json(body, { status });
+    let outcome: LoginOutcome = 'error';
+    const time = Date.now();
+    try {
+      const { pin } = (await jsonBody(request, 256) ?? {}) as { pin?: unknown };
+      const { status, outcome: result, ...body } = await gate.unlock(pin);
+      outcome = result;
+      return Response.json(body, { status });
+    } catch (error) {
+      if (error instanceof RequestError) outcome = 'invalid';
+      throw error;
+    } finally {
+      recordActivity(ctx, env, 'logins', { time, outcome, ...activityVisit(request) });
+    }
   }
 
   const token = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
@@ -226,7 +251,13 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
     return new Response(null, { status: 204 });
   }
   if (url.pathname === '/api/vault') return index(request, env.BUCKET);
+  if (url.pathname === '/api/activity' && request.method === 'GET') {
+    const kind = url.searchParams.get('kind');
+    if (kind !== 'logins' && kind !== 'shares') throw new RequestError(400);
+    return Response.json(await env.PIN_GATE.getByName(`activity:${kind}`).listActivity());
+  }
   if (url.pathname === '/api/storage-status' && request.method === 'GET') {
+    if (url.searchParams.get('summary') === '1') return Response.json(await loadStorageBilling(env));
     return Response.json(await loadStorageStatus(env, env.BUCKET));
   }
   const match = url.pathname.match(PART_PATH);
@@ -235,7 +266,7 @@ async function route(request: Request, env: Env, url: URL): Promise<Response> {
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return new Response(null, { status: 404 });
     const origin = request.headers.get('Origin');
@@ -250,7 +281,7 @@ export default {
     try {
       response = request.method === 'OPTIONS'
         ? new Response(null, { status: 204 })
-        : await route(request, env, url);
+        : await route(request, env, url, ctx);
     } catch (error) {
       response = new Response(null, { status: error instanceof RequestError ? error.status : 500 });
     }

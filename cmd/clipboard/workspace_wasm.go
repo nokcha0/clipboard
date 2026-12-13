@@ -125,6 +125,7 @@ func (a *app) loadAttachment(s *session, entry item) (js.Value, error) {
 func (a *app) bindWorkspace() {
 	onClick("refresh", func() {
 		s := a.active
+		a.refreshStorage(s, false)
 		a.run("vault-message", func() error {
 			record, err := await(store.Call("load"))
 			if err != nil || s != a.active {
@@ -142,242 +143,13 @@ func (a *app) bindWorkspace() {
 		})
 	})
 
-	formSubmit("snippet-form", func(form js.Value) {
-		s := a.active
-		a.run("vault-message", func() error {
-			text := field(form, "text").Get("value").String()
-			if strings.TrimSpace(text) == "" {
-				return errors.New("enter some text to save")
-			}
-			tier := node("expiry").Get("value").String()
-			entry := newItem("text", strings.TrimSpace(field(form, "title").Get("value").String()), tier)
-			if entry.Title == "" {
-				entry.Excerpt = textExcerpt(text)
-			}
-			blob := platform.Call("textBlob", text)
-			entry.Size = blob.Get("size").Int()
-			saved, err := a.saveItem(s, entry, blob)
-			if saved {
-				form.Call("reset")
-				a.notify("Saved.", false)
-			}
-			return err
-		})
-	})
-
-	a.bindUpload()
+	a.bindComposer()
 	a.bindFullView()
 	a.bindShare()
 	a.bindStorageStatus()
+	a.bindActivity()
 	a.bindExpiry()
-}
-
-func (a *app) paintFileButtons() {
-	disabled := a.busy || a.selectedFile.IsUndefined()
-	node("upload-file").Set("disabled", disabled)
-	node("clear-file").Set("disabled", disabled)
-}
-
-func (a *app) setFile(file js.Value) {
-	a.selectedFile = file
-	name := ""
-	size := "No file selected"
-	if !file.IsUndefined() {
-		name = file.Get("name").String()
-		storedBytes := asset.Call("encryptedSize", file.Get("size")).Int()
-		size = formatSize(int64(storedBytes)) + " encrypted"
-	}
-	node("file-name").Set("textContent", name)
-	node("file-name").Set("title", name)
-	node("file-size").Set("textContent", size)
-	a.paintFileButtons()
-}
-
-func (a *app) bindUpload() {
-	input := node("file")
-	zone := node("choose-file")
-	choose := func(files js.Value) {
-		if a.active == nil || a.busy || files.Length() == 0 {
-			return
-		}
-		if files.Length() > 1 {
-			a.notify("Choose one file at a time.", true)
-			return
-		}
-		file := files.Index(0)
-		if file.Get("size").Float() > fileLimit {
-			a.notify("File limit: 256 MiB.", true)
-			return
-		}
-		a.notify("", false)
-		a.setFile(file)
-	}
-	onClick("choose-file", func() { input.Call("click") })
-	listen(input, "change", func(js.Value) {
-		choose(input.Get("files"))
-		input.Set("value", "")
-	})
-	listen(document, "paste", func(event js.Value) {
-		if a.active == nil || !document.Call("querySelector", "dialog[open]").IsNull() {
-			return
-		}
-		transfer := event.Get("clipboardData")
-		if transfer.IsNull() || transfer.IsUndefined() {
-			return
-		}
-		files := transfer.Get("files")
-		if files.Length() == 0 {
-			files = browser.Get("Array").New()
-			items := transfer.Get("items")
-			for i := 0; i < items.Length(); i++ {
-				part := items.Index(i)
-				if part.Get("kind").String() == "file" {
-					if file := part.Call("getAsFile"); !file.IsNull() {
-						files.Call("push", file)
-					}
-				}
-			}
-		}
-		if files.Length() > 0 {
-			event.Call("preventDefault")
-			a.touch()
-			choose(files)
-		}
-	})
-	listen(document, "dragover", func(event js.Value) {
-		transfer := event.Get("dataTransfer")
-		if transfer.IsNull() || !transfer.Get("types").Call("includes", "Files").Bool() {
-			return
-		}
-		event.Call("preventDefault")
-		valid := a.active != nil && !a.busy && zone.Call("contains", event.Get("target")).Bool()
-		zone.Call("toggleAttribute", "data-dragging", valid)
-		effect := "none"
-		if valid {
-			effect = "copy"
-		}
-		transfer.Set("dropEffect", effect)
-	})
-	listen(zone, "dragleave", func(js.Value) { zone.Call("removeAttribute", "data-dragging") })
-	listen(document, "drop", func(event js.Value) {
-		zone.Call("removeAttribute", "data-dragging")
-		transfer := event.Get("dataTransfer")
-		if transfer.IsNull() || !transfer.Get("types").Call("includes", "Files").Bool() {
-			return
-		}
-		event.Call("preventDefault")
-		if zone.Call("contains", event.Get("target")).Bool() {
-			a.touch()
-			choose(transfer.Get("files"))
-		}
-	})
-	onClick("clear-file", func() { a.setFile(undefined) })
-	onClick("upload-file", func() {
-		s := a.active
-		file := a.selectedFile
-		if s == nil || file.IsUndefined() {
-			return
-		}
-		a.run("vault-message", func() error {
-			entry := newItem("file", file.Get("name").String(), node("expiry").Get("value").String())
-			entry.Size = file.Get("size").Int()
-			entry.MIME = file.Get("type").String()
-			saved, err := a.saveItem(s, entry, file)
-			if saved {
-				a.setFile(undefined)
-				a.notify("Uploaded.", false)
-			}
-			return err
-		})
-	})
-}
-
-func (a *app) bindStorageStatus() {
-	dialog := node("status-dialog")
-	dismissOnBackdrop(dialog)
-	onClick("storage-status", func() {
-		s := a.active
-		if s == nil || dialog.Get("open").Bool() {
-			return
-		}
-		for _, id := range []string{"status-stored", "status-charges", "status-allowance"} {
-			node(id).Set("textContent", "—")
-			node(id).Call("removeAttribute", "title")
-		}
-		node("status-note").Set("textContent", "Checking storage and billing…")
-		dialog.Call("showModal")
-		a.storageRead++
-		read := a.storageRead
-		go func() {
-			status, err := await(store.Call("storageStatus"))
-			if s != a.active || read != a.storageRead || !dialog.Get("open").Bool() {
-				return
-			}
-			if isError(err, "SessionExpired") {
-				a.goToPIN("Unlock again to continue.")
-				return
-			}
-			if err != nil {
-				node("status-note").Set("textContent", "Could not load storage status. Reopen to try again.")
-				return
-			}
-			paintStorageStatus(status)
-		}()
-	})
-}
-
-func paintStorageStatus(status js.Value) {
-	stored := node("status-stored")
-	stored.Set("textContent", "Unavailable")
-	if bytes := status.Get("storedBytes"); bytes.Type() == js.TypeNumber {
-		stored.Set("textContent", formatStoredBytes(bytes.Float()))
-		stored.Set("title", fmt.Sprintf("%.0f bytes currently stored", bytes.Float()))
-	}
-	charges, allowance := node("status-charges"), node("status-allowance")
-	charges.Set("textContent", "Unavailable")
-	allowance.Set("textContent", "Unavailable")
-
-	note := ""
-	if status.Get("kind").String() == "allowance" {
-		allowance.Set("textContent", fmt.Sprintf("%d GB-months", status.Get("remainingGBMonths").Int()))
-		note = "Storage " + billingWindow(status) + ". "
-	} else {
-		switch status.Get("billing").String() {
-		case "not-configured":
-			note = "Connect Cloudflare Billing Read to see charges and allowance. "
-		case "no-usage":
-			note = "Cloudflare hasn’t reported Standard storage usage yet. "
-		default:
-			note = "Cloudflare billing data is unavailable. "
-		}
-	}
-	if cost := status.Get("charges"); !cost.IsNull() && !cost.IsUndefined() {
-		amount, currency := cost.Get("amount").Float(), cost.Get("currency").String()
-		text := fmt.Sprintf("%.2f %s", amount, currency)
-		if amount > 0 && amount < 0.01 {
-			text = "<0.01 " + currency
-		}
-		charges.Set("textContent", text)
-		note += "Account-wide R2 charges " + billingWindow(cost) + "; final totals appear on your Cloudflare invoice."
-	}
-	node("status-note").Set("textContent", strings.TrimSpace(note))
-}
-
-func billingWindow(value js.Value) string {
-	start, _ := time.Parse(time.RFC3339, value.Get("periodStart").String())
-	end, _ := time.Parse(time.RFC3339, value.Get("reportedThrough").String())
-	return fmt.Sprintf("since %s, metered before %s UTC", start.UTC().Format("Jan 2"), end.UTC().Format("Jan 2"))
-}
-
-func formatStoredBytes(bytes float64) string {
-	units := [...]string{"B", "KB", "MB", "GB", "TB"}
-	unit := 0
-	for bytes >= 1000 && unit < len(units)-1 {
-		unit++
-		bytes /= 1000
-	}
-	amount := strings.TrimSuffix(fmt.Sprintf("%.1f", bytes), ".0")
-	return amount + " " + units[unit]
+	a.bindDelete()
 }
 
 func (a *app) clearItems() {
@@ -555,7 +327,7 @@ func (a *app) renderItem(entry item) js.Value {
 	}
 	actions.Call("append", a.itemButton("Share", "share", title, func() { a.share(s, entry) }))
 	actions.Call("append", a.itemButton("Change expiry", "clock", title, func() { a.editExpiry(entry) }))
-	actions.Call("append", a.itemButton("Delete", "delete", title, func() { a.deleteItem(s, entry, open.Get("textContent").String()) }))
+	actions.Call("append", a.itemButton("Delete", "delete", title, func() { a.confirmDelete(s, entry, open.Get("textContent").String()) }))
 	row.Call("append", actions)
 	node("items").Call("append", row)
 	return legacy
@@ -602,6 +374,8 @@ func (a *app) clearPreview() {
 	node("auto-format").Set("textContent", "Auto")
 	node("text-format").Set("hidden", true)
 	node("text-format").Set("disabled", true)
+	node("download-preview").Set("hidden", true)
+	node("download-preview").Set("disabled", true)
 	node("copy-preview").Set("hidden", true)
 	node("copy-preview").Set("disabled", true)
 	a.previewText = ""
@@ -620,6 +394,8 @@ func (a *app) preview(s *session, entry item) {
 	target := node("preview-content")
 	a.clearPreview()
 	a.previewEntry = entry
+	node("download-preview").Set("hidden", entry.Type != "file")
+	node("download-preview").Set("disabled", false)
 	title := entry.Title
 	if title == "" {
 		title = "Full view"
@@ -642,7 +418,7 @@ func (a *app) preview(s *session, entry item) {
 		node("text-format").Set("hidden", false)
 		node("copy-preview").Set("hidden", false)
 	}
-	dialog.Call("showModal")
+	showDialog(dialog)
 	if !pdf && format == "" && tag == "" {
 		target.Call("append", element("p", "file-view-note", formatSize(int64(entry.Size))+" · Download to open"))
 		return
@@ -654,7 +430,7 @@ func (a *app) preview(s *session, entry item) {
 			return err
 		}
 		if pdf {
-			viewer, err := await(platform.Call("openPDF", blob))
+			viewer, err := await(platform.Call("openPDF", blob, target))
 			if err != nil {
 				return err
 			}
@@ -675,7 +451,7 @@ func (a *app) preview(s *session, entry item) {
 					format = detectTextFormat(a.previewText)
 				}
 				a.previewFormat = format
-				node("auto-format").Set("textContent", "Auto("+textFormatLabel(format)+")")
+				node("auto-format").Set("textContent", "Auto ("+textFormatLabel(format)+")")
 				a.renderFullText()
 				node("text-format").Set("disabled", false)
 				node("copy-preview").Set("disabled", false)
@@ -723,30 +499,4 @@ func downloadBlob(blob js.Value, title, kind string) {
 	link.Set("download", name)
 	link.Call("click")
 	time.AfterFunc(time.Second, func() { browser.Get("URL").Call("revokeObjectURL", url) })
-}
-
-func (a *app) deleteItem(s *session, entry item, title string) {
-	if !browser.Call("confirm", "Delete “"+title+"” from your clipboard?").Bool() {
-		return
-	}
-	a.run("vault-message", func() error {
-		saved, err := a.update(s, func(items []item) ([]item, error) {
-			index := slices.Index(items, entry)
-			if index < 0 {
-				return nil, errors.New("the item expired or changed elsewhere; refresh and try again")
-			}
-			return slices.Delete(items, index, index+1), nil
-		})
-		if !saved {
-			return err
-		}
-		if _, err := await(store.Call("deleteAttachment", entry.ID, entry.Tier)); err != nil {
-			return errors.New("item removed, but storage cleanup failed")
-		}
-		if s == a.active {
-			delete(s.legacyExcerpts, entry.ID)
-			a.notify("Deleted.", false)
-		}
-		return nil
-	})
 }

@@ -34,10 +34,13 @@ func copyShareValue(value, status string, visible func() bool, copied func()) {
 
 func (a *app) bindShare() {
 	dialog := node("share-dialog")
-	dismissOnBackdrop(dialog)
-	listen(dialog, "close", func(js.Value) {
-		if !dialog.Get("open").Bool() {
-			clearShare()
+	bindDialog(dialog, func() {
+		clearShare()
+		a.shareEntry = item{}
+	}, nil)
+	onClick("share-history", func() {
+		if a.shareEntry.ID != "" {
+			a.openActivity(a.shareEntry)
 		}
 	})
 	onClick("copy-share", func() {
@@ -61,8 +64,9 @@ func (a *app) bindShare() {
 func (a *app) share(s *session, entry item) {
 	dialog := node("share-dialog")
 	clearShare()
+	a.shareEntry = entry
 	node("share-expiry").Set("textContent", expiryLabel(entry.Expires))
-	dialog.Call("showModal")
+	showDialog(dialog)
 	a.run("share-message", func() error {
 		message("share-message", "Creating link…", false)
 		link, err := await(store.Call("createShare", jsJSON(entry)))
@@ -87,6 +91,7 @@ func showShared() {
 	title, kind, mime := shared.Get("title").String(), shared.Get("type").String(), shared.Get("mime").String()
 	if title != "" {
 		node("shared-title").Set("textContent", title)
+		node("shared-title").Set("title", title)
 		node("shared-title").Set("hidden", false)
 	}
 	expires := int64(shared.Get("expires").Float())
@@ -103,6 +108,7 @@ func showShared() {
 			content.Call("replaceChildren")
 			content.Set("hidden", true)
 			actions.Set("hidden", true)
+			node("share-activity-note").Set("hidden", true)
 			node("shared-title").Set("hidden", true)
 			node("shared-expiry").Set("textContent", "Expired")
 			message("shared-message", "This link expired or is no longer available.", true)
@@ -128,6 +134,7 @@ func showShared() {
 	}
 	listen(document, "visibilitychange", func(js.Value) { checkExpiry() })
 	actions.Set("hidden", false)
+	node("share-activity-note").Set("hidden", false)
 
 	download := node("shared-download")
 	onClick("shared-download", func() {
@@ -179,7 +186,7 @@ func showShared() {
 		return
 	}
 	if pdf {
-		viewer, err := await(platform.Call("openPDF", blob))
+		viewer, err := await(platform.Call("openPDF", blob, content))
 		if !checkExpiry() {
 			if err == nil {
 				viewer.Call("close")
@@ -191,6 +198,9 @@ func showShared() {
 			return
 		}
 		pdfViewer = viewer
+		content.Set("tabIndex", 0)
+		content.Call("setAttribute", "role", "region")
+		content.Call("setAttribute", "aria-label", "PDF preview")
 		content.Call("append", viewer.Get("element"))
 	} else if format != "" {
 		value, err := await(blob.Call("text"))
@@ -206,7 +216,7 @@ func showShared() {
 			format = detectTextFormat(body)
 		}
 		selector := node("shared-text-format")
-		node("shared-auto-format").Set("textContent", "Auto("+textFormatLabel(format)+")")
+		node("shared-auto-format").Set("textContent", "Auto ("+textFormatLabel(format)+")")
 		selector.Set("hidden", false)
 		renderFormattedText(content, body, filename, format)
 		listen(selector, "change", func(js.Value) {
