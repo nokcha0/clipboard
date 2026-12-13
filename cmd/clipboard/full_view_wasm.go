@@ -3,12 +3,19 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 	"syscall/js"
 )
 
 func (a *app) bindFullView() {
 	dialog := node("preview-dialog")
+	measure := js.FuncOf(func(_ js.Value, args []js.Value) any {
+		height := args[0].Index(0).Get("contentRect").Get("height").Float()
+		dialog.Get("style").Call("setProperty", "--preview-header-height", strconv.FormatFloat(height, 'f', -1, 64)+"px")
+		return nil
+	})
+	browser.Get("ResizeObserver").New(measure).Call("observe", dialog.Call("querySelector", ".preview-header"))
 	bindDialog(dialog, a.clearPreview, nil)
 	onClick("download-preview", func() {
 		if a.active != nil && !a.busy && a.previewEntry.ID != "" {
@@ -48,9 +55,9 @@ func (a *app) bindFullView() {
 				return
 			}
 			if err != nil {
-				message("preview-message", "Could not copy.", true)
+				toastMessage("preview-message", "Could not copy.", true)
 			} else {
-				message("preview-message", "Copied.", false)
+				toastMessage("preview-message", "Copied.", false)
 			}
 		}()
 	})

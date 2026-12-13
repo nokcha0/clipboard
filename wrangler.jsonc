@@ -4,6 +4,7 @@
   "compatibility_date": "2026-12-11",
   "workers_dev": true,
   "preview_urls": false,
+  "triggers": { "crons": ["*/5 * * * *"] },
   "vars": {
     "CLIPBOARD_ORIGIN": "https://nokcha0.github.io"
   },

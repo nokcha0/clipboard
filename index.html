@@ -58,21 +58,22 @@
         </section>
 
         <div class="workspace" id="vault-view" hidden>
-          <section aria-label="Add to clipboard">
+          <section id="composer-region" aria-label="Add to clipboard" tabindex="-1">
             <div class="panel composer">
               <div class="composer-controls">
                 <fieldset class="composer-mode" aria-label="Upload type" data-busy>
                   <label title="Media"><input id="composer-mode-media" type="radio" name="composer-mode" aria-label="Media" checked /><span><svg aria-hidden="true"><use href="#i-media"/></svg></span></label>
                   <label title="Text"><input id="composer-mode-text" type="radio" name="composer-mode" aria-label="Text" /><span><svg aria-hidden="true"><use href="#i-text"/></svg></span></label>
                 </fieldset>
-                <label class="expiry-control">Expires
-                  <select id="expiry" data-busy>
+                <div class="expiry-control">
+                  <span id="expiry-label">Expires</span>
+                  <select id="expiry" aria-labelledby="expiry-label" data-busy>
                     <option value="1d">1 day</option>
                     <option value="7d" selected>7 days</option>
                     <option value="30d">30 days</option>
                     <option value="never">Never</option>
                   </select>
-                </label>
+                </div>
               </div>
               <fieldset class="form-stack" id="media-composer" data-busy>
                 <button type="button" class="dropzone" id="choose-file" aria-label="Choose files"><svg aria-hidden="true"><use href="#i-upload"/></svg><span>Choose files<span class="drag-copy"> or drop them here</span></span></button>
@@ -126,12 +127,16 @@
             <h2 id="delete-heading">Delete item?</h2>
             <p class="file-meta" id="delete-item-name"></p>
             <div class="composer-actions dialog-footer">
+              <form method="dialog"><button class="secondary" id="cancel-delete" data-busy>Cancel</button></form>
               <button type="button" class="secondary delete-button" id="confirm-delete" data-busy>Delete</button>
             </div>
             <p class="message" id="delete-message" role="status"></p>
           </dialog>
           <dialog class="expiry-dialog" id="expiry-dialog" aria-labelledby="expiry-heading">
-            <h2 id="expiry-heading">Change expiry</h2>
+            <div class="dialog-heading">
+              <h2 id="expiry-heading">Change expiry</h2>
+              <form method="dialog"><button class="icon-button dialog-close" aria-label="Close" title="Close" data-busy><svg aria-hidden="true"><use href="#i-close"/></svg></button></form>
+            </div>
             <p class="file-meta" id="current-expiry"></p>
             <form id="expiry-form">
               <fieldset class="form-stack" data-busy>
@@ -152,7 +157,10 @@
             <p class="message" id="expiry-message" role="status"></p>
           </dialog>
           <dialog class="status-dialog" id="status-dialog" aria-labelledby="status-heading">
-            <h2 id="status-heading">Storage &amp; billing</h2>
+            <div class="dialog-heading">
+              <h2 id="status-heading">Storage &amp; billing</h2>
+              <form method="dialog"><button class="icon-button dialog-close" aria-label="Close" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button></form>
+            </div>
             <div class="status-readout" aria-live="polite">
               <dl>
                 <dt>Clipboard bucket</dt><dd id="status-stored">—</dd>
@@ -188,6 +196,7 @@
                     <button type="button" class="icon-button" id="share-preview" aria-label="Share link" title="Share link"><svg aria-hidden="true"><use href="#i-share"/></svg></button>
                     <button type="button" class="icon-button" id="change-expiry-preview" aria-label="Change expiry" title="Change expiry"><svg aria-hidden="true"><use href="#i-clock"/></svg></button>
                     <button type="button" class="icon-button" id="delete-preview" aria-label="Delete" title="Delete"><svg aria-hidden="true"><use href="#i-delete"/></svg></button>
+                    <form method="dialog"><button class="icon-button dialog-close" aria-label="Close" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button></form>
                   </div>
                 </div>
               </div>
@@ -196,7 +205,10 @@
             <div id="preview-content"></div>
           </dialog>
           <dialog id="share-dialog" aria-labelledby="share-heading">
-            <h2 id="share-heading">Share link</h2>
+            <div class="dialog-heading">
+              <h2 id="share-heading">Share link</h2>
+              <form method="dialog"><button class="icon-button dialog-close" aria-label="Close" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button></form>
+            </div>
             <div class="share-link-field">
               <input id="share-url" type="text" aria-label="Share link" readonly />
               <button type="button" class="icon-button" id="copy-share" aria-label="Copy link" title="Copy link" disabled><svg aria-hidden="true"><use href="#i-copy"/></svg></button>
@@ -215,14 +227,23 @@
             </section>
           </dialog>
           <dialog id="activity-dialog" class="activity-dialog" aria-labelledby="activity-heading">
-            <h2 id="activity-heading">PIN attempts</h2>
+            <div class="dialog-heading">
+              <h2 id="activity-heading">PIN attempts</h2>
+              <form method="dialog"><button class="icon-button dialog-close" aria-label="Close" title="Close"><svg aria-hidden="true"><use href="#i-close"/></svg></button></form>
+            </div>
             <p class="file-meta">Up to 200 recent events over 30 days.</p>
             <p class="message" id="activity-message" role="status"></p>
-            <ol class="activity-list" id="activity-list" aria-label="Recent activity"></ol>
+            <ul class="activity-groups" id="activity-list" aria-label="PIN attempts by device"></ul>
           </dialog>
         </div>
       </main>
 
+    </div>
+    <div class="toast" id="toast" popover="manual">
+      <svg class="toast-success" aria-hidden="true" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg>
+      <svg class="toast-error" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg>
+      <span id="toast-text" aria-hidden="true"></span>
+      <button type="button" class="toast-close" id="dismiss-toast" aria-label="Dismiss notification" title="Dismiss notification"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
     </div>
     <script type="module" src="/src/main.ts"></script>
   </body>

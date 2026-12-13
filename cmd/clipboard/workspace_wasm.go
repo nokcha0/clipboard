@@ -26,8 +26,6 @@ func (a *app) update(s *session, transform func([]item) ([]item, error)) (bool, 
 		return false, nil
 	}
 	for range 3 {
-		// Keep entries that were live when this snapshot read began.
-		now := time.Now().UnixMilli()
 		record, err := await(store.Call("load"))
 		if err != nil || s != a.active {
 			return false, err
@@ -36,9 +34,20 @@ func (a *app) update(s *session, transform func([]item) ([]item, error)) (bool, 
 		if err != nil {
 			return false, err
 		}
-		items = slices.DeleteFunc(items, func(entry item) bool {
-			return entry.CleanupAfter == 0 && entry.expired(now)
-		})
+		purged := make(map[string]bool)
+		for batch := range slices.Chunk(expiredItemKeys(items, time.Now().UnixMilli()), 128) {
+			keys, err := await(store.Call("purgedItems", jsJSON(batch)))
+			if s != a.active || isError(err, "SessionExpired") {
+				return false, err
+			}
+			if err != nil {
+				break // Pruning can wait; the vault can still be saved.
+			}
+			for i := 0; i < keys.Length(); i++ {
+				purged[keys.Index(i).String()] = true
+			}
+		}
+		items = pruneDeletedItems(items, purged)
 		items, err = transform(items)
 		if err != nil {
 			return false, err
@@ -77,19 +86,6 @@ func newItem(kind, title, tier string) item {
 }
 
 func (a *app) saveItem(s *session, entry item, blob js.Value) (bool, error) {
-	if entry.Type == "file" {
-		return a.saveFile(s, entry, blob)
-	}
-	entry, err := a.uploadItem(s, entry, blob, "composer-message")
-	if err != nil || s != a.active {
-		return false, err
-	}
-	return a.update(s, func(items []item) ([]item, error) {
-		return append([]item{entry}, items...), nil
-	})
-}
-
-func (a *app) saveFile(s *session, entry item, blob js.Value) (bool, error) {
 	reserved := uploadReservation(entry)
 	staged, err := a.update(s, func(items []item) ([]item, error) {
 		return append(items, reserved), nil
@@ -101,12 +97,7 @@ func (a *app) saveFile(s *session, entry item, blob js.Value) (bool, error) {
 	if err == nil && s == a.active {
 		var saved bool
 		saved, err = a.update(s, func(items []item) ([]item, error) {
-			index := slices.Index(items, reserved)
-			if index < 0 || time.Now().UnixMilli() >= reserved.CleanupAfter {
-				return nil, errors.New("the upload reservation expired; try again")
-			}
-			items = slices.Delete(items, index, index+1)
-			return append([]item{entry}, items...), nil
+			return completeUpload(items, reserved, entry, time.Now().UnixMilli())
 		})
 		if saved {
 			return true, nil
@@ -127,9 +118,6 @@ func (a *app) uploadItem(s *session, entry item, blob js.Value, status string) (
 	defer progress.Release()
 	size := asset.Call("encryptedSize", float64(entry.Size))
 	_, err = await(store.Call("putAttachment", entry.ID, entry.Tier, sealed.Get("parts"), size, float64(entry.Expires), progress))
-	if err != nil && s == a.active && !isError(err, "SessionExpired") {
-		_, _ = await(store.Call("deleteAttachment", entry.ID, entry.Tier))
-	}
 	return entry, err
 }
 
@@ -392,7 +380,7 @@ func (a *app) copyItem(s *session, entry item) {
 		pending := platform.Call("copyAttachment", promise(func() (js.Value, error) { return a.loadAttachment(s, entry) }))
 		_, err := await(pending)
 		if err == nil && s == a.active {
-			message("vault-message", "Copied.", false)
+			toastMessage("vault-message", "Copied.", false)
 		}
 		return err
 	})
@@ -417,9 +405,9 @@ func (a *app) clearPreview() {
 		a.previewGallery.close()
 		a.previewGallery = nil
 	}
-	if !a.previewPDF.IsUndefined() {
-		a.previewPDF.Call("close")
-		a.previewPDF = undefined
+	if a.previewPDF != nil {
+		a.previewPDF.close()
+		a.previewPDF = nil
 	}
 	target.Call("replaceChildren")
 	target.Call("removeAttribute", "data-format")
@@ -507,16 +495,16 @@ func (a *app) preview(s *session, entry item) {
 			return nil
 		}
 		if pdf {
-			viewer, err := await(platform.Call("openPDF", blob, target))
+			viewer, err := openPDF(blob, target)
 			if err != nil {
 				return err
 			}
 			if s != a.active || !dialog.Get("open").Bool() {
-				viewer.Call("close")
+				viewer.close()
 				return nil
 			}
 			a.previewPDF = viewer
-			target.Call("append", viewer.Get("element"))
+			target.Call("append", viewer.element)
 			message("preview-message", "", false)
 			return nil
 		}

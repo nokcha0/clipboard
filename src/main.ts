@@ -4,9 +4,8 @@ import wasmURL from './generated/clipboard.wasm?url';
 import * as vault from './crypto.ts';
 import * as attachments from './attachments.ts';
 import { createStore, readShare, type ClipboardStore } from './storage/r2.ts';
-import { bindViewLayout } from './view-layout.ts';
 import { fetchWasm, wasmBytes } from './wasm.ts';
-import { ITEM_ID_PATTERN, LARGE_UPLOAD_BYTES, MAX_ATTACHMENT_BYTES, MAX_PREVIEW_BYTES } from './transfer.ts';
+import { LARGE_UPLOAD_BYTES, MAX_ATTACHMENT_BYTES, MAX_PREVIEW_BYTES, MAX_READ_ATTACHMENT_BYTES } from './transfer.ts';
 
 interface GoRuntime {
   importObject: WebAssembly.Imports;
@@ -16,15 +15,19 @@ interface GoRuntime {
 interface ClipboardPlatform {
   store: ClipboardStore;
   readShare: typeof readShare;
-  openPDF: typeof import('./pdf-preview.ts').openPDF;
+  loadPDF: typeof import('./pdf-preview.ts').loadPDF;
   vault: typeof vault;
   attachments: typeof attachments;
+  readSetting: typeof readSetting;
+  writeSetting: typeof writeSetting;
+  browserFingerprint: () => Promise<string>;
   formatDate: (ms: number) => string;
   textBlob: (text: string) => Blob;
   typedBlob: (blob: Blob, type: string) => Blob;
   copy: (text: string) => Promise<void>;
   copyAttachment: (pending: Promise<Blob>) => Promise<void>;
   maxAttachmentBytes: number;
+  maxReadAttachmentBytes: number;
   largeUploadBytes: number;
   maxPreviewBytes: number;
   supportsCompression: boolean;
@@ -57,23 +60,29 @@ function readSetting(key: string): string {
 
 function writeSetting(key: string, value: string): boolean {
   try {
-    if (value) localStorage.setItem(key, value);
-    else localStorage.removeItem(key);
+    localStorage.setItem(key, value);
     return true;
   } catch {
     return false;
   }
 }
 
-const deviceSetting = 'clipboard:device-id';
-const devicePattern = new RegExp(`^${ITEM_ID_PATTERN}$`);
-let localDevice = '';
-function deviceId(): string {
-  if (localDevice) return localDevice;
-  const saved = readSetting(deviceSetting);
-  localDevice = devicePattern.test(saved) ? saved : crypto.randomUUID();
-  if (localDevice !== saved) writeSetting(deviceSetting, localDevice);
-  return localDevice;
+let fingerprint: Promise<string> | undefined;
+async function browserFingerprint(): Promise<string> {
+  fingerprint ??= import('@fingerprintjs/fingerprintjs')
+    .then(({ load }) => load({ monitoring: false }))
+    .then(agent => agent.get())
+    .then(result => result.visitorId)
+    .catch(() => '');
+  let timer = 0;
+  try {
+    return await Promise.race([
+      fingerprint,
+      new Promise<string>(resolve => { timer = window.setTimeout(() => resolve(''), 700); }),
+    ]);
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 async function loadFrontend() {
@@ -88,11 +97,11 @@ async function loadFrontend() {
   return { go, instance };
 }
 
-async function openPDF(file: Blob, scrollRoot?: HTMLElement) {
+async function loadPDF(file: Blob) {
   const viewer = await import('./pdf-preview.ts').catch(() => {
     throw new Error('Could not load the PDF viewer. Reload the page or download the PDF.');
   });
-  return viewer.openPDF(file, scrollRoot);
+  return viewer.loadPDF(file);
 }
 
 async function start() {
@@ -107,14 +116,14 @@ async function start() {
     return null;
   });
   if (!frontend) return;
-  bindViewLayout();
   globalThis.clipboardPlatform = {
-    store: createStore(deviceId), readShare, vault, attachments,
+    store: createStore(), readShare, vault, attachments, readSetting, writeSetting, browserFingerprint,
     maxAttachmentBytes: MAX_ATTACHMENT_BYTES,
+    maxReadAttachmentBytes: MAX_READ_ATTACHMENT_BYTES,
     largeUploadBytes: LARGE_UPLOAD_BYTES,
     maxPreviewBytes: MAX_PREVIEW_BYTES,
     supportsCompression: typeof CompressionStream === 'function' && typeof DecompressionStream === 'function',
-    openPDF,
+    loadPDF,
     formatDate: (ms) => dateFormat.format(ms),
     textBlob: (text) => new Blob([text]),
     typedBlob: (blob, type) => new Blob([blob], { type }),

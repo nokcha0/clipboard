@@ -43,7 +43,7 @@ func (a *app) bindDelete() {
 			if err != nil {
 				message("vault-message", "Share revoked. Refresh to retry storage cleanup.", true)
 			} else {
-				message("vault-message", "Deleted.", false)
+				toastMessage("vault-message", "Deleted.", false)
 			}
 			return nil
 		})
@@ -58,6 +58,7 @@ func (a *app) confirmDelete(s *session, entry item, title string) {
 	node("delete-item-name").Set("textContent", title)
 	message("delete-message", "", false)
 	showDialog(node("delete-dialog"))
+	node("cancel-delete").Call("focus")
 }
 
 func (a *app) clearDelete() {

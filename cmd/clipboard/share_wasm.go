@@ -24,9 +24,9 @@ func copyShareValue(value, status string, visible func() bool) {
 			return
 		}
 		if err != nil {
-			message(status, "Could not copy.", true)
+			toastMessage(status, "Could not copy.", true)
 		} else {
-			message(status, "Copied.", false)
+			toastMessage(status, "Copied.", false)
 		}
 	}()
 }
@@ -51,9 +51,15 @@ func (a *app) share(s *session, entry item) {
 	a.loadActivity(entry.ID)
 	a.run("share-message", func() error {
 		message("share-message", "Creating link…", false)
-		link, err := await(store.Call("createShare", jsJSON(entry)))
+		fragment, err := entry.shareFragment()
+		if err != nil {
+			return err
+		}
+		_, err = await(store.Call("createShare", jsJSON(entry)))
 		if err == nil && s == a.active && dialog.Get("open").Bool() {
-			node("share-url").Set("value", link.String())
+			link := browser.Get("URL").New("./share.html", browser.Get("location").Get("href"))
+			link.Set("hash", fragment)
+			node("share-url").Set("value", link.Get("href"))
 			node("copy-share").Set("disabled", false)
 			message("share-message", "", false)
 		}
@@ -63,14 +69,30 @@ func (a *app) share(s *session, entry item) {
 
 func showShared() {
 	location := browser.Get("location")
+	bindSharedReaderFocus()
 	listen(browser, "hashchange", func(js.Value) { location.Call("reload") })
-	shared, err := await(platform.Call("readShare", location.Get("hash")))
+	identity, err := parseShareLink(location.Get("hash").String())
+	if err != nil {
+		message("shared-message", err.Error(), true)
+		return
+	}
+	shared, err := await(platform.Call("readShare", jsJSON(identity)))
 	if err != nil {
 		message("shared-message", err.Error(), true)
 		return
 	}
 
-	title, kind, mime := shared.Get("title").String(), shared.Get("type").String(), shared.Get("mime").String()
+	entry, err := parseShareMetadata(shared.Get("metadata").String(), int64(platform.Get("maxReadAttachmentBytes").Float()))
+	if err != nil {
+		message("shared-message", err.Error(), true)
+		return
+	}
+	originalSize := undefined
+	if entry.OriginalSize != 0 {
+		originalSize = js.ValueOf(float64(entry.OriginalSize))
+	}
+	load := func() (js.Value, error) { return await(shared.Call("load", float64(entry.Size), originalSize)) }
+	title, kind, mime := entry.Title, entry.Type, entry.MIME
 	if title != "" {
 		node("shared-title").Set("textContent", title)
 		node("shared-title").Set("title", title)
@@ -83,7 +105,7 @@ func showShared() {
 	actions := node("shared-actions")
 	active := true
 	mediaURL := ""
-	pdfViewer := undefined
+	var pdfViewer *pdfPreview
 	var gallery *mediaGallery
 	checkExpiry := func() bool {
 		if active && expires != 0 && expires <= time.Now().UnixMilli() {
@@ -97,13 +119,14 @@ func showShared() {
 			actions.Set("hidden", true)
 			node("shared-title").Set("hidden", true)
 			node("shared-expiry").Set("textContent", "Expired")
+			message("shared-feedback", "", false)
 			message("shared-message", "This link expired or is no longer available.", true)
 			if mediaURL != "" {
 				browser.Get("URL").Call("revokeObjectURL", mediaURL)
 			}
-			if !pdfViewer.IsUndefined() {
-				pdfViewer.Call("close")
-				pdfViewer = undefined
+			if pdfViewer != nil {
+				pdfViewer.close()
+				pdfViewer = nil
 			}
 		}
 		return active
@@ -133,7 +156,7 @@ func showShared() {
 		download.Set("disabled", true)
 		message("shared-message", "Downloading…", false)
 		go func() {
-			blob, err := await(shared.Call("load"))
+			blob, err := load()
 			if !checkExpiry() {
 				return
 			}
@@ -148,13 +171,13 @@ func showShared() {
 	})
 	onClick("shared-copy-link", func() {
 		if checkExpiry() {
-			copyShareValue(location.Get("href").String(), "shared-message", checkExpiry)
+			copyShareValue(location.Get("href").String(), "shared-feedback", checkExpiry)
 		}
 	})
 
 	tag := previewTag(mime)
 	pdf := kind == "file" && isPDF(title, mime)
-	size := int64(shared.Get("size").Float())
+	size := entry.contentSize()
 	if size > int64(platform.Get("maxPreviewBytes").Float()) {
 		message("shared-message", formatSize(size)+" · Download to open", false)
 		return
@@ -170,7 +193,7 @@ func showShared() {
 		message("shared-message", formatSize(size), false)
 		return
 	}
-	blob, err := await(shared.Call("load"))
+	blob, err := load()
 	if !checkExpiry() {
 		return
 	}
@@ -189,10 +212,10 @@ func showShared() {
 		}
 		gallery = newGallery(files, content)
 	} else if pdf {
-		viewer, err := await(platform.Call("openPDF", blob, content))
+		viewer, err := openPDF(blob, content)
 		if !checkExpiry() {
 			if err == nil {
-				viewer.Call("close")
+				viewer.close()
 			}
 			return
 		}
@@ -204,7 +227,7 @@ func showShared() {
 		content.Set("tabIndex", 0)
 		content.Call("setAttribute", "role", "region")
 		content.Call("setAttribute", "aria-label", "PDF preview")
-		content.Call("append", viewer.Get("element"))
+		content.Call("append", viewer.element)
 	} else if format != "" {
 		value, err := await(blob.Call("text"))
 		if !checkExpiry() {
@@ -234,7 +257,7 @@ func showShared() {
 		node("shared-copy-text").Set("hidden", false)
 		onClick("shared-copy-text", func() {
 			if checkExpiry() {
-				copyShareValue(body, "shared-message", checkExpiry)
+				copyShareValue(body, "shared-feedback", checkExpiry)
 			}
 		})
 	} else {
@@ -244,4 +267,28 @@ func showShared() {
 	}
 	content.Set("hidden", false)
 	message("shared-message", "", false)
+}
+
+func bindSharedReaderFocus() {
+	footer := document.Call("querySelector", ".shared-footer")
+	listen(node("shared-content"), "focusin", func(event js.Value) {
+		target := event.Get("target")
+		if !target.InstanceOf(browser.Get("HTMLElement")) {
+			return
+		}
+		var frame js.Func
+		frame = js.FuncOf(func(js.Value, []js.Value) any {
+			defer frame.Release()
+			if !document.Get("activeElement").Equal(target) || browser.Call("getComputedStyle", footer).Get("position").String() != "sticky" {
+				return nil
+			}
+			bottom := target.Call("getBoundingClientRect").Get("bottom").Float()
+			top := footer.Call("getBoundingClientRect").Get("top").Float()
+			if offset := bottom - top + 8; offset > 0 {
+				browser.Call("scrollBy", 0, offset)
+			}
+			return nil
+		})
+		browser.Call("requestAnimationFrame", frame)
+	})
 }

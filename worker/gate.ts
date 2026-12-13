@@ -2,7 +2,8 @@ import { DurableObject } from 'cloudflare:workers';
 import { ActivityLog, type ActivityRecord } from './activity.ts';
 import { PINLimits } from './pin-limits.ts';
 import type { LoginOutcome } from '../src/activity.ts';
-import type { ItemExpiry } from '../src/transfer.ts';
+import type { ItemExpiry, Tier } from '../src/transfer.ts';
+import { deleteItemBytes, FIRST_PART, REVOCATION, storedExpiry } from './item-storage.ts';
 
 const encoder = new TextEncoder();
 const AUTH = 'auth-v3';
@@ -15,6 +16,10 @@ const PIN_CONTEXT = 'web-clipboard/pin/v1';
 const PIN_LIMIT_CONTEXT = 'web-clipboard/pin-network/v1';
 const WRAP_CONTEXT = 'web-clipboard/pin-wrap/v1';
 const WRAP_DATA = 'web-clipboard/pin-wrap-data/v1';
+const RECOVERY = 'pin-recovery';
+const PURGING = '~purging/';
+const PURGED = '~purged/';
+const SWEEP_CURSOR = '~sweep-cursor';
 
 function hex(bytes: ArrayBuffer | Uint8Array): string {
   return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
@@ -50,6 +55,7 @@ interface GateState {
 }
 
 export interface GateEnv {
+  BUCKET: R2Bucket;
   CLIPBOARD_MASTER_KEY?: string;
   CLIPBOARD_INITIAL_PIN?: string;
 }
@@ -111,6 +117,10 @@ export class PINGate extends DurableObject<GateEnv> {
     return crypto.subtle.sign('HMAC', await this.key(), encoder.encode(`${PIN_CONTEXT}/${pin}`));
   }
 
+  private async networkKey(network: string): Promise<string> {
+    return hex(await crypto.subtle.sign('HMAC', await this.key(), encoder.encode(`${PIN_LIMIT_CONTEXT}/${network}`)));
+  }
+
   private async sealContentKey(contentKey: Uint8Array, salt: string): Promise<Wrap> {
     const key = await this.wrapKey(salt);
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -159,11 +169,14 @@ export class PINGate extends DurableObject<GateEnv> {
     if (typeof pin !== 'string' || !IS_PIN.test(pin)) return { status: 401, outcome: 'invalid' };
     return this.ctx.blockConcurrencyWhile(async () => {
       const key = await this.key();
-      const networkKey = hex(await crypto.subtle.sign('HMAC', key, encoder.encode(`${PIN_LIMIT_CONTEXT}/${network}`)));
+      const networkKey = await this.networkKey(network);
       const limits = this.pinLimits ??= new PINLimits(this.ctx.storage);
       const now = Date.now();
-      const attempt = limits.reserve(networkKey, now);
+      const recovery = await this.ctx.storage.get<{ network: string; expires: number }>(RECOVERY);
+      const reserved = recovery?.network === networkKey && recovery.expires > now;
+      const attempt = limits.reserve(networkKey, now, reserved);
       if ('retryAfter' in attempt) return { status: 429, ...attempt };
+      if (reserved) await this.ctx.storage.delete(RECOVERY);
       const state = await this.state();
       const valid = await crypto.subtle.verify(
         'HMAC', key, state.verifier, encoder.encode(`${PIN_CONTEXT}/${pin}`),
@@ -185,6 +198,13 @@ export class PINGate extends DurableObject<GateEnv> {
     });
   }
 
+  async reserveRecovery(network: string): Promise<void> {
+    await this.ctx.blockConcurrencyWhile(async () => {
+      const networkKey = await this.networkKey(network);
+      await this.ctx.storage.put(RECOVERY, { network: networkKey, expires: Date.now() + 120_000 });
+    });
+  }
+
   private activityLog(): ActivityLog {
     return this.activity ??= new ActivityLog(this.ctx.storage);
   }
@@ -197,12 +217,17 @@ export class PINGate extends DurableObject<GateEnv> {
     return this.activityLog().list();
   }
 
+  async hashBrowserFingerprint(value: string): Promise<string> {
+    return hex(await crypto.subtle.sign('HMAC', await this.key(), encoder.encode(`clipboard/browser-fingerprint/v1/${value}`)));
+  }
+
   async itemExpiry(key: string): Promise<ItemExpiry | null> {
     return await this.ctx.storage.get<ItemExpiry>(key) ?? null;
   }
 
   async setItemExpiry(key: string, original: number, expiry: ItemExpiry): Promise<boolean> {
     return this.ctx.storage.transaction(async (storage) => {
+      if (await storage.get(PURGING + key) || await storage.get(PURGED + key)) return false;
       const current = (await storage.get<ItemExpiry>(key))?.expires ?? original;
       if (current !== 0 && current <= Date.now()) return false;
       await storage.put(key, expiry);
@@ -211,11 +236,65 @@ export class PINGate extends DurableObject<GateEnv> {
   }
 
   async itemExpiries(): Promise<Record<string, ItemExpiry>> {
-    return Object.fromEntries(await this.ctx.storage.list<ItemExpiry>());
+    return Object.fromEntries(await this.ctx.storage.list<ItemExpiry>({ end: '~' }));
   }
 
-  async deleteItemExpiry(key: string): Promise<void> {
-    await this.ctx.storage.delete(key);
+  async purgedItems(keys: string[]): Promise<string[]> {
+    const found = await this.ctx.storage.get<boolean>(keys.map(key => PURGED + key));
+    return keys.filter(key => found.has(PURGED + key));
+  }
+
+  async isBeingPurged(key: string): Promise<boolean> {
+    return (await this.ctx.storage.get([PURGING + key, PURGED + key])).size > 0;
+  }
+
+  async finishItemDeletion(key: string, expired = false): Promise<void> {
+    await this.ctx.storage.transaction(async (storage) => {
+      await storage.put(PURGED + key, true);
+      await storage.delete(PURGING + key);
+      // A vault may still contain the previous deadline until it next saves.
+      if (!expired) await storage.delete(key);
+    });
+  }
+
+  private async claimExpiredItem(key: string, original: number): Promise<boolean> {
+    return this.ctx.storage.transaction(async (storage) => {
+      if (await storage.get(PURGED + key)) return false;
+      const expires = (await storage.get<ItemExpiry>(key))?.expires ?? original;
+      if (expires === 0 || expires > Date.now()) return false;
+      await storage.put(PURGING + key, true);
+      return true;
+    });
+  }
+
+  private async purgeItem(key: string): Promise<void> {
+    const prefix = `uploads/${key}/`;
+    await this.env.BUCKET.put(prefix + REVOCATION, '');
+    await deleteItemBytes(this.env.BUCKET, prefix);
+    await this.finishItemDeletion(key, true);
+  }
+
+  async sweepExpiredItems(): Promise<void> {
+    const pending = await this.ctx.storage.list<boolean>({ prefix: PURGING, limit: 64 });
+    const cursor = await this.ctx.storage.get<string>(SWEEP_CURSOR);
+    const page = await this.env.BUCKET.list({ prefix: 'uploads/', cursor, limit: 128, include: ['customMetadata'] });
+    const retry = new Set([...pending.keys()].map(key => key.slice(PURGING.length)));
+    for (const object of page.objects) {
+      const match = object.key.match(FIRST_PART);
+      if (!match) continue;
+      const [, key, tier] = match;
+      const original = storedExpiry(object, tier as Tier);
+      if (original !== undefined && await this.claimExpiredItem(key, original)) retry.add(key);
+    }
+    for (const key of retry) {
+      try {
+        await this.purgeItem(key);
+      } catch {
+        console.error('Could not finish expired Clipboard storage cleanup; will retry.');
+      }
+    }
+    if (page.truncated) await this.ctx.storage.put(SWEEP_CURSOR, page.cursor);
+    else await this.ctx.storage.delete(SWEEP_CURSOR);
   }
 
   async alarm(): Promise<void> {

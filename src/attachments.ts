@@ -13,11 +13,6 @@ export interface AttachmentDescriptor {
   originalSize?: number;
 }
 
-export interface SealedAttachment {
-  key: string;
-  blob: Blob;
-}
-
 function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(new ArrayBuffer(length)));
 }
@@ -83,17 +78,6 @@ export async function prepareAttachment(blob: Blob, id: string) {
   return { key: toBase64(bytes), parts: parts() };
 }
 
-export async function sealAttachment(blob: Blob, id: string): Promise<SealedAttachment> {
-  const { key, parts } = await prepareAttachment(blob, id);
-  const collected: Blob[] = [];
-  for await (const part of parts) collected.push(part);
-  return { key, blob: new Blob(collected, { type: 'application/octet-stream' }) };
-}
-
-export function openAttachment(blob: Blob, descriptor: AttachmentDescriptor): Promise<Blob> {
-  return openAttachmentParts([blob], descriptor);
-}
-
 export function readAttachment(
   descriptor: AttachmentDescriptor,
   get: (index: number) => Promise<Response>,
@@ -111,7 +95,7 @@ async function* fetchParts(size: number, get: (index: number) => Promise<Respons
   }
 }
 
-async function openAttachmentParts(parts: Iterable<Blob> | AsyncIterable<Blob>, descriptor: AttachmentDescriptor): Promise<Blob> {
+async function openAttachmentParts(parts: AsyncIterable<Blob>, descriptor: AttachmentDescriptor): Promise<Blob> {
   const { id, size, assetKey } = descriptor;
   const contentSize = attachmentContentSize(size, descriptor.originalSize);
   const expected = encryptedSize(size);

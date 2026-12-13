@@ -49,11 +49,20 @@
               <option value="code">Code</option>
             </select>
           </div>
-          <p class="message" id="shared-message" role="status">Loading…</p>
+          <div class="shared-notices">
+            <p class="message" id="shared-message" role="status">Loading…</p>
+            <p class="message" id="shared-feedback" role="status"></p>
+          </div>
           <button class="secondary" type="button" id="reload-clipboard" hidden>Reload</button>
         </footer>
       </article>
     </main>
+    <div class="toast" id="toast" popover="manual">
+      <svg class="toast-success" aria-hidden="true" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></svg>
+      <svg class="toast-error" aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4h.01"/></svg>
+      <span id="toast-text" aria-hidden="true"></span>
+      <button type="button" class="toast-close" id="dismiss-toast" aria-label="Dismiss notification" title="Dismiss notification"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

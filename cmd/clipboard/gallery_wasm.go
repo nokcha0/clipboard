@@ -18,7 +18,7 @@ type mediaGallery struct {
 	revision                                                       int
 	closed, pdfLoading                                             bool
 	mediaURL                                                       string
-	pdf                                                            js.Value
+	pdf                                                            *pdfPreview
 }
 
 func newGallery(files []bundleFile, target js.Value) *mediaGallery {
@@ -39,6 +39,10 @@ func newGallery(files []bundleFile, target js.Value) *mediaGallery {
 	g.stage.Set("tabIndex", 0)
 	g.previous.Get("classList").Call("add", "gallery-previous", "gallery-nav")
 	g.next.Get("classList").Call("add", "gallery-next", "gallery-nav")
+	if target.Get("id").String() == "shared-content" {
+		g.download.Set("className", "secondary gallery-download")
+		g.download.Call("append", element("span", "", "Download file"))
+	}
 	g.strip.Call("setAttribute", "role", "group")
 	g.strip.Call("setAttribute", "aria-label", "Choose attachment")
 	meta := element("p", "gallery-meta", "")
@@ -236,7 +240,11 @@ func (g *mediaGallery) show(index int) {
 	g.previous.Call("setAttribute", "aria-disabled", fmt.Sprint(index == 0))
 	g.next.Call("setAttribute", "aria-disabled", fmt.Sprint(index == len(g.files)-1))
 	g.download.Set("title", "Download "+file.name)
-	g.download.Call("setAttribute", "aria-label", "Download "+file.name)
+	label := "Download " + file.name
+	if g.download.Get("classList").Call("contains", "gallery-download").Bool() {
+		label = "Download file: " + file.name
+	}
+	g.download.Call("setAttribute", "aria-label", label)
 	for i, button := range g.buttons {
 		if i == index {
 			button.Call("setAttribute", "aria-current", "true")
@@ -273,11 +281,11 @@ func (g *mediaGallery) openPDF() {
 	g.pdfLoading = true
 	file, revision := g.files[g.current], g.revision
 	go func() {
-		viewer, err := await(platform.Call("openPDF", file.blob, g.stage))
+		viewer, err := openPDF(file.blob, g.stage)
 		g.pdfLoading = false
 		if g.closed || revision != g.revision {
 			if err == nil {
-				viewer.Call("close")
+				viewer.close()
 			}
 			if !g.closed && isPDF(g.files[g.current].name, g.files[g.current].mime) {
 				g.openPDF()
@@ -289,15 +297,15 @@ func (g *mediaGallery) openPDF() {
 			return
 		}
 		g.pdf = viewer
-		g.stage.Call("replaceChildren", viewer.Get("element"))
+		g.stage.Call("replaceChildren", viewer.element)
 	}()
 }
 
 func (g *mediaGallery) clearStage() {
 	g.clearSwipePreview()
-	if !g.pdf.IsUndefined() {
-		g.pdf.Call("close")
-		g.pdf = undefined
+	if g.pdf != nil {
+		g.pdf.close()
+		g.pdf = nil
 	}
 	if g.mediaURL != "" {
 		if media := g.stage.Call("querySelector", "video, audio"); !media.IsNull() {

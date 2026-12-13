@@ -34,7 +34,7 @@ func (a *app) bindComposer() {
 			saved, err := a.saveItem(s, entry, blob)
 			if saved {
 				form.Call("reset")
-				message("composer-message", "Saved.", false)
+				toastMessage("composer-message", "Saved.", false)
 			}
 			return err
 		})
@@ -101,7 +101,9 @@ func (a *app) paintTextButton() {
 func (a *app) setFiles(files []js.Value) {
 	a.selectedFiles = files
 	selected := len(files) > 0
-	node("choose-file").Set("hidden", selected)
+	picker := node("choose-file")
+	moveFocus := selected && document.Get("activeElement").Equal(picker)
+	picker.Set("hidden", selected)
 	node("file-selection").Set("hidden", !selected)
 	list := node("selected-files")
 	list.Call("replaceChildren")
@@ -137,6 +139,9 @@ func (a *app) setFiles(files []js.Value) {
 	node("file-name").Set("title", name)
 	node("file-size").Set("textContent", size)
 	a.paintFileButtons()
+	if moveFocus {
+		node("add-files").Call("focus", map[string]any{"preventScroll": true})
+	}
 }
 
 func selectedFileSize(files []js.Value) int64 {
@@ -381,7 +386,7 @@ func (a *app) uploadSelectedFile() {
 		saved, err := a.saveItem(s, entry, file)
 		if saved {
 			a.setFiles(nil)
-			message("composer-message", "Uploaded.", false)
+			toastMessage("composer-message", "Uploaded.", false)
 		}
 		return err
 	})

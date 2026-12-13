@@ -12,10 +12,12 @@
     "build": "vite build",
     "preview": "vite preview",
     "worker": "npm exec --yes --package=wrangler@4.173.1 -- wrangler",
-    "test": "npm run check && go test ./... && node --test test/*.test.ts"
+    "test": "npm run check && go test ./... && node --test test/*.test.ts",
+    "test:worker": "npm exec --yes --package=wrangler@4.173.1 -c 'CLIPBOARD_WRANGLER=$(command -v wrangler) node --test test/worker.integration.mjs'"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20261210.1",
+    "@fingerprintjs/fingerprintjs": "5.3.0",
     "@hyzyla/pdfium": "3.0.1",
     "@types/node": "^26.6.12",
     "typescript": "^7.0.2",

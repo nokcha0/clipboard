@@ -24,7 +24,7 @@ export default defineConfig(({ mode }) => {
     server: { proxy: { '/api': 'http://127.0.0.1:8787' } },
     preview: { proxy: { '/api': 'http://127.0.0.1:8787' } },
     plugins: [{
-      name: 'pdfium-notices',
+      name: 'third-party-notices',
       apply: 'build',
       generateBundle() {
         const packageDir = dirname(require.resolve('@hyzyla/pdfium/package.json'));
@@ -33,6 +33,12 @@ export default defineConfig(({ mode }) => {
           type: 'asset',
           fileName: 'pdfium-notices.txt',
           source: `${license('LICENSE.md')}\n\n${license('THIRD_PARTY_NOTICES.md')}`,
+        });
+        const fingerprintPackage = dirname(require.resolve('@fingerprintjs/fingerprintjs/package.json'));
+        this.emitFile({
+          type: 'asset',
+          fileName: 'fingerprintjs-license.txt',
+          source: readFileSync(join(fingerprintPackage, 'LICENSE'), 'utf8'),
         });
       },
     }, {

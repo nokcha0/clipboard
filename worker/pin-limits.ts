@@ -52,7 +52,7 @@ export class PINLimits {
     this.sql.exec('CREATE TABLE IF NOT EXISTS pin_checks (checked_at INTEGER NOT NULL)');
   }
 
-  reserve(network: string, now: number): Attempt {
+  reserve(network: string, now: number, recovery = false): Attempt {
     return this.storage.transactionSync(() => {
       const backoff = this.sql.exec<{ failures: number; until: number }>(
         'SELECT failures, until FROM pin_networks WHERE network = ? AND expires > ?', network, now,
@@ -64,12 +64,12 @@ export class PINLimits {
       const checks = this.sql.exec<{ total: number; oldest: number | null }>(
         'SELECT COUNT(*) AS total, MIN(checked_at) AS oldest FROM pin_checks WHERE checked_at > ?', start,
       ).one();
-      if (checks.total >= SITE_LIMIT && checks.oldest !== null) {
+      if (!recovery && checks.total >= SITE_LIMIT && checks.oldest !== null) {
         return { outcome: 'rate-limited', retryAfter: Math.ceil((checks.oldest - start) / 1000) };
       }
       this.sql.exec('DELETE FROM pin_checks WHERE checked_at <= ?', start);
       this.sql.exec('DELETE FROM pin_networks WHERE expires <= ?', now);
-      this.sql.exec('INSERT INTO pin_checks (checked_at) VALUES (?)', now);
+      if (!recovery) this.sql.exec('INSERT INTO pin_checks (checked_at) VALUES (?)', now);
       return { failures: backoff?.failures ?? 0 };
     });
   }

@@ -4,6 +4,7 @@ import { loadStorageBilling, loadStorageStatus, type BillingEnv } from './allowa
 import { activityVisit, type ActivityRecord } from './activity.ts';
 import { pinNetwork } from './pin-limits.ts';
 import type { ActivityKind, LoginOutcome } from '../src/activity.ts';
+import { deleteItemBytes, EXPIRY_KEY, REVOCATION, SHARE_RECORD, storedExpiry } from './item-storage.ts';
 
 export { PINGate };
 
@@ -11,16 +12,15 @@ const INDEX = 'vault/index.json';
 const MAX_INDEX_BYTES = 4_200_000;
 const PART_PATH = new RegExp(`^/api/items/${TIER_PATTERN}/${ITEM_ID_PATTERN}(?:/([0-9]{1,3}|share|expiry))?$`);
 const SHARE_PATH = new RegExp(`^/api/share/${TIER_PATTERN}/${ITEM_ID_PATTERN}(?:/([0-9]{1,3}))?$`);
-const SHARE_RECORD = 'share.json';
-const REVOCATION = 'revoked';
 const SHARE_PROOF = /^[a-f0-9]{64}$/;
 const ACTIVITY_ID = new RegExp(`^${ITEM_ID_PATTERN}$`);
 const DEVICE_HEADER = 'X-Clipboard-Device';
+const BROWSER_FINGERPRINT = /^[a-f0-9]{32}$/;
 
 interface Env extends GateEnv, BillingEnv {
-  BUCKET: R2Bucket;
   PIN_GATE: DurableObjectNamespace<PINGate>;
   CLIPBOARD_ORIGIN?: string;
+  CLIPBOARD_RECOVERY_KEY?: string;
 }
 
 interface VaultPayload {
@@ -85,6 +85,12 @@ async function index(request: Request, bucket: R2Bucket, expiries: DurableObject
     }
     return Response.json({ ...await object.json<{ revision: number; payload: VaultPayload }>(), expiries: changed });
   }
+  if (request.method === 'POST') {
+    const keys = await jsonBody(request, 8192);
+    if (!Array.isArray(keys) || keys.length === 0 || keys.length > 128 ||
+        keys.some(key => typeof key !== 'string' || !EXPIRY_KEY.test(key))) throw new RequestError(400);
+    return Response.json(await expiries.purgedItems(keys as string[]));
+  }
   if (request.method !== 'PUT') return new Response(null, { status: 405 });
 
   const parsed = (await jsonBody(request, MAX_INDEX_BYTES) ?? {}) as {
@@ -117,13 +123,6 @@ async function index(request: Request, bucket: R2Bucket, expiries: DurableObject
     customMetadata: { revision: String(next) },
   });
   return new Response(null, { status: result ? 204 : 409 });
-}
-
-function storedExpiry(object: R2Object | null, tier: Tier): number | undefined {
-  const value = object?.customMetadata?.expires;
-  if (tier === 'never') return value === '0' ? 0 : undefined;
-  const expires = Number(value);
-  return Number.isSafeInteger(expires) && expires > 0 ? expires : undefined;
 }
 
 function allowedExpiry(expires: number | undefined): expires is number {
@@ -162,7 +161,11 @@ async function createShare(request: Request, bucket: R2Bucket, prefix: string, t
     customMetadata: { expires: String(expires), proofHash: await sha256Hex(proof) },
   });
   // A concurrent revocation takes precedence even if the share record was written last.
-  return new Response(null, { status: await bucket.head(prefix + REVOCATION) ? 404 : 204 });
+  if (await bucket.head(prefix + REVOCATION)) {
+    await bucket.delete(prefix + SHARE_RECORD);
+    return new Response(null, { status: 404 });
+  }
+  return new Response(null, { status: 204 });
 }
 
 async function publicShare(request: Request, bucket: R2Bucket, match: RegExpMatchArray, expiries: DurableObjectStub<PINGate>): Promise<Response> {
@@ -214,9 +217,8 @@ async function item(
   }
   if (request.method === 'DELETE' && part === undefined) {
     await bucket.put(prefix + REVOCATION, '');
-    const keys = Array.from({ length: MAX_PART + 1 }, (_, i) => `${prefix}${i}`);
-    await bucket.delete([...keys, prefix + SHARE_RECORD]);
-    await expiries.deleteItemExpiry(expiryKey);
+    await deleteItemBytes(bucket, prefix);
+    await expiries.finishItemDeletion(expiryKey);
     return new Response(null, { status: 204 });
   }
   if (request.method === 'PUT' && part === 'expiry') {
@@ -239,7 +241,13 @@ async function item(
   const key = prefix + part;
   if (request.method === 'GET') {
     const expiry = await expiries.itemExpiry(expiryKey);
-    return attachment(bucket, key, tier, expiry?.expires);
+    const response = await attachment(bucket, key, tier, expiry?.expires);
+    // The marker also precedes removal of a shortened expiry override.
+    if (response.ok && await bucket.head(prefix + REVOCATION) && await expiries.isBeingPurged(expiryKey)) {
+      await response.body?.cancel();
+      return new Response(null, { status: 404 });
+    }
+    return response;
   }
   if (request.method !== 'PUT') return new Response(null, { status: 405 });
   const upperBound = Math.min(PART_BYTES, MAX_ENCRYPTED_ATTACHMENT_BYTES - Number(part) * PART_BYTES);
@@ -265,8 +273,8 @@ async function item(
   return new Response(null, { status: 204 });
 }
 
-function recordActivity(ctx: ExecutionContext, env: Env, kind: ActivityKind, event: ActivityRecord): void {
-  ctx.waitUntil(env.PIN_GATE.getByName(`activity:${kind}`).appendActivity(event).catch(() => {
+function recordActivity(ctx: ExecutionContext, env: Env, kind: ActivityKind, event: ActivityRecord | Promise<ActivityRecord>): void {
+  ctx.waitUntil(Promise.resolve(event).then(record => env.PIN_GATE.getByName(`activity:${kind}`).appendActivity(record)).catch(() => {
     console.error(`Could not record Clipboard ${kind} activity.`);
   }));
 }
@@ -282,18 +290,35 @@ async function route(request: Request, env: Env, url: URL, ctx: ExecutionContext
     const response = await publicShare(request, env.BUCKET, share, expiries);
     // Count the authorized metadata open once, never the attachment chunks.
     if (response.ok && share[3] === undefined) {
-      recordActivity(ctx, env, 'shares', { time: Date.now(), item: share[2], ...activityVisit(request) });
+      recordActivity(ctx, env, 'shares', { time: Date.now(), item: share[2], ...activityVisit(request, 'shares') });
     }
     return response;
   }
   const gate = env.PIN_GATE.getByName('web-clipboard');
+  if (url.pathname === '/api/recovery' && request.method === 'POST') {
+    const key = env.CLIPBOARD_RECOVERY_KEY;
+    if (!key || !SHARE_PROOF.test(key)) return new Response(null, { status: 404 });
+    const supplied = request.headers.get('Authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+    const encoder = new TextEncoder();
+    if (!supplied || !crypto.subtle.timingSafeEqual(encoder.encode(supplied), encoder.encode(key))) {
+      return new Response(null, { status: 401 });
+    }
+    const network = pinNetwork(request.headers.get('CF-Connecting-IP'));
+    if (network === 'unknown') return new Response(null, { status: 400 });
+    await gate.reserveRecovery(network);
+    return new Response(null, { status: 204 });
+  }
   if (url.pathname === '/api/unlock' && request.method === 'POST') {
     let outcome: LoginOutcome = 'error';
     const time = Date.now();
     let deviceHash: string | undefined;
+    let browserFingerprint: string | undefined;
     try {
-      const { pin, deviceId } = (await jsonBody(request, 256) ?? {}) as { pin?: unknown; deviceId?: unknown };
+      const { pin, deviceId, fingerprint } = (await jsonBody(request, 256) ?? {}) as { pin?: unknown; deviceId?: unknown; fingerprint?: unknown };
       deviceHash = await deviceFingerprint(deviceId);
+      if (typeof fingerprint === 'string' && BROWSER_FINGERPRINT.test(fingerprint)) {
+        browserFingerprint = fingerprint;
+      }
       // Take the edge's client address only; never accept a forwarded address from the caller.
       const network = pinNetwork(request.headers.get('CF-Connecting-IP'));
       const { status, outcome: result, ...body } = await gate.unlock(pin, network);
@@ -304,7 +329,11 @@ async function route(request: Request, env: Env, url: URL, ctx: ExecutionContext
       if (error instanceof RequestError) outcome = 'invalid';
       throw error;
     } finally {
-      recordActivity(ctx, env, 'logins', { time, outcome, deviceHash, ...activityVisit(request) });
+      const visit = { time, outcome, deviceHash, ...activityVisit(request, 'logins') };
+      const event = browserFingerprint
+        ? gate.hashBrowserFingerprint(browserFingerprint).then(fingerprintHash => ({ ...visit, fingerprintHash }), () => visit)
+        : visit;
+      recordActivity(ctx, env, 'logins', event);
     }
   }
 
@@ -328,8 +357,11 @@ async function route(request: Request, env: Env, url: URL, ctx: ExecutionContext
         env.PIN_GATE.getByName('activity:logins').listActivity(),
         deviceFingerprint(request.headers.get(DEVICE_HEADER)),
       ]);
-      return Response.json(events.map(({ deviceHash, ...event }) => ({
-        ...event, thisDevice: currentDevice && deviceHash ? currentDevice === deviceHash : null,
+      return Response.json(events.map(({ deviceHash, fingerprintHash, ...event }) => ({
+        ...event,
+        thisDevice: currentDevice && deviceHash ? currentDevice === deviceHash : null,
+        deviceGroup: deviceHash?.slice(0, 12) ?? null,
+        fingerprintGroup: fingerprintHash?.slice(0, 12) ?? null,
       })));
     }
     throw new RequestError(400);
@@ -344,6 +376,9 @@ async function route(request: Request, env: Env, url: URL, ctx: ExecutionContext
 }
 
 export default {
+  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+    await env.PIN_GATE.getByName('item-expiries').sweepExpiredItems();
+  },
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     if (!url.pathname.startsWith('/api/')) return new Response(null, { status: 404 });

@@ -40,11 +40,6 @@ function randomBytes(length: number): Uint8Array<ArrayBuffer> {
   return crypto.getRandomValues(new Uint8Array(new ArrayBuffer(length)));
 }
 
-export function createVaultSecret(): string {
-  const bytes = randomBytes(32);
-  return `clip1_${toBase64(bytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')}`;
-}
-
 export async function importVaultSecret(value: string): Promise<CryptoKey> {
   const secret = value.trim();
   if (!/^clip1_[A-Za-z0-9_-]{43}$/.test(secret)) {

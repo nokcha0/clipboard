@@ -1,7 +1,7 @@
 import type { VaultPayload, VaultRecord } from '../crypto.ts';
 import type { ItemExpiry, Tier } from '../transfer.ts';
 import { readAttachment, type AttachmentDescriptor } from '../attachments.ts';
-import { openShare, sealShare, shareURL, unavailable, type ShareItem } from '../share.ts';
+import { openShare, sealShare, unavailable, type ShareItem } from '../share.ts';
 import type { StorageBilling, StorageStatus } from '../../worker/allowance.ts';
 import type { ActivityEvent } from '../activity.ts';
 
@@ -11,8 +11,8 @@ class ConflictError extends Error {
   name = 'ConflictError';
 }
 
-export function readShare(hash: string) {
-  return openShare(hash, async (path, proof) => {
+export function readShare(identity: Parameters<typeof openShare>[0]) {
+  return openShare(identity, async (path, proof) => {
     const response = await fetch(`${origin}/api${path}`, {
       headers: { Authorization: `Share ${proof}` },
       cache: 'no-store',
@@ -43,13 +43,14 @@ interface Session {
 }
 
 export interface ClipboardStore {
-  unlock(pin: string): Promise<string>;
+  unlock(pin: string, deviceId: string, fingerprint: string): Promise<string>;
   lock(): void;
   load(): Promise<VaultRecord | null>;
   storageBilling(): Promise<StorageBilling>;
   storageStatus(): Promise<StorageStatus>;
-  activity(linkId: string): Promise<ActivityEvent[]>;
+  activity(linkId: string, deviceId: string): Promise<ActivityEvent[]>;
   save(revision: number, payload: VaultPayload): Promise<void>;
+  purgedItems(keys: string[]): Promise<string[]>;
   putAttachment(
     id: string, tier: Tier, parts: AsyncIterable<Blob>, size: number, expiry: number, progress: (percent: number) => void,
   ): Promise<void>;
@@ -57,10 +58,10 @@ export interface ClipboardStore {
   changeExpiry(id: string, tier: Tier, next: Tier): Promise<ItemExpiry>;
   deleteAttachment(id: string, tier: Tier): Promise<void>;
   revokeShare(id: string, tier: Tier): Promise<void>;
-  createShare(item: ShareItem): Promise<string>;
+  createShare(item: ShareItem): Promise<void>;
 }
 
-export function createStore(deviceId: () => string): ClipboardStore {
+export function createStore(): ClipboardStore {
   let token: string | undefined;
   let transfers = new AbortController();
 
@@ -90,8 +91,8 @@ export function createStore(deviceId: () => string): ClipboardStore {
   const item = (tier: Tier, id: string): string => `/items/${tier}/${id}`;
 
   return {
-    async unlock(pin: string): Promise<string> {
-      const response = await send('/unlock', 'POST', { pin, deviceId: deviceId() });
+    async unlock(pin: string, deviceId: string, fingerprint: string): Promise<string> {
+      const response = await send('/unlock', 'POST', { pin, deviceId, fingerprint });
       if (response.status === 401) throw new Error('Incorrect PIN.');
       if (response.status === 429) {
         const { retryAfter } = await response.json() as { retryAfter: number };
@@ -120,14 +121,17 @@ export function createStore(deviceId: () => string): ClipboardStore {
       const response = await check(await request('/storage-status?summary=1'));
       return await response.json() as StorageBilling;
     },
-    async activity(linkId: string): Promise<ActivityEvent[]> {
+    async activity(linkId: string, deviceId: string): Promise<ActivityEvent[]> {
       const response = linkId
         ? await request(`/activity?kind=shares&link=${encodeURIComponent(linkId)}`)
-        : await request('/activity?kind=logins', { headers: { 'X-Clipboard-Device': deviceId() } });
+        : await request('/activity?kind=logins', { headers: { 'X-Clipboard-Device': deviceId } });
       return await (await check(response)).json() as ActivityEvent[];
     },
     async save(revision: number, payload: VaultPayload): Promise<void> {
       await check(await send('/vault', 'PUT', { revision, payload }));
+    },
+    async purgedItems(keys: string[]): Promise<string[]> {
+      return (await check(await send('/vault', 'POST', keys))).json();
     },
     async putAttachment(
       id: string, tier: Tier, parts: AsyncIterable<Blob>, size: number, expiry: number, progress: (percent: number) => void,
@@ -167,10 +171,9 @@ export function createStore(deviceId: () => string): ClipboardStore {
       }
       await check(response);
     },
-    async createShare(entry: ShareItem): Promise<string> {
+    async createShare(entry: ShareItem): Promise<void> {
       const { sealed, proof } = await sealShare(entry);
       await check(await send(`${item(entry.tier, entry.id)}/share`, 'PUT', { ...sealed, proof }));
-      return shareURL(entry);
     },
   };
 }

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"slices"
 	"strings"
 	"time"
 )
@@ -45,6 +47,33 @@ func textExcerpt(text string) string {
 
 func (i item) expired(now int64) bool {
 	return i.Expires != 0 && i.Expires <= now
+}
+
+func (i item) storageKey() string { return i.Tier + "/" + i.ID }
+
+func expiredItemKeys(items []item, now int64) []string {
+	var keys []string
+	for _, entry := range items {
+		if entry.CleanupAfter == 0 && entry.expired(now) {
+			keys = append(keys, entry.storageKey())
+		}
+	}
+	return keys
+}
+
+func pruneDeletedItems(items []item, purged map[string]bool) []item {
+	return slices.DeleteFunc(items, func(entry item) bool {
+		return entry.CleanupAfter == 0 && purged[entry.storageKey()]
+	})
+}
+
+func completeUpload(items []item, reserved, entry item, now int64) ([]item, error) {
+	index := slices.Index(items, reserved)
+	if index < 0 || now >= reserved.CleanupAfter {
+		return nil, errors.New("the upload reservation expired; try again")
+	}
+	items = slices.Delete(items, index, index+1)
+	return append([]item{entry}, items...), nil
 }
 
 func liveItems(items []item, now int64) []item {

@@ -67,11 +67,14 @@ test('the rolling site-wide limit counts PIN checks, not attempts already blocke
   for (let i = 0; i < 50; i++) {
     assert.deepEqual(limits.reserve('A', now), { outcome: 'locked', retryAfter: 30 });
   }
+  assert.deepEqual(limits.reserve('A', now, true), { outcome: 'locked', retryAfter: 30 });
   for (let i = 0; i < 28; i++) {
     const network = `network-${i}`;
     assert.deepEqual(limits.reserve(network, now + 10_000), { failures: 0 });
     limits.clear(network);
   }
+  assert.deepEqual(limits.reserve('B', now + 59_999), { outcome: 'rate-limited', retryAfter: 1 });
+  assert.deepEqual(limits.reserve('B', now + 59_999, true), { failures: 0 });
   assert.deepEqual(limits.reserve('B', now + 59_999), { outcome: 'rate-limited', retryAfter: 1 });
   assert.deepEqual(limits.reserve('B', now + 60_000), { failures: 0 });
   assert.deepEqual(limits.reserve('C', now + 60_000), { failures: 0 });

@@ -24,6 +24,7 @@ type composerDraft struct {
 
 type app struct {
 	pendingDraft   composerDraft
+	deviceProfile  string
 	pin            string
 	busy           bool
 	active         *session
@@ -34,7 +35,7 @@ type app struct {
 	itemListeners  []js.Func
 	selectedFiles  []js.Value
 	previewURL     string
-	previewPDF     js.Value
+	previewPDF     *pdfPreview
 	previewGallery *mediaGallery
 	previewEntry   item
 	expiryEntry    item
@@ -47,6 +48,7 @@ type app struct {
 }
 
 func main() {
+	bindToast()
 	if !node("share-view").IsNull() {
 		go showShared()
 		select {}
@@ -55,12 +57,6 @@ func main() {
 	a.bind()
 	a.paintPIN()
 	select {}
-}
-
-func message(id, text string, issue bool) {
-	target := node(id)
-	target.Set("textContent", text)
-	target.Get("classList").Call("toggle", "error", issue)
 }
 
 func stop(timer *time.Timer) {
@@ -114,6 +110,7 @@ func (a *app) run(status string, action func() error) {
 }
 
 func (a *app) goToPIN(text string) {
+	clearToast()
 	a.generation++
 	a.active = nil
 	a.pin = ""
@@ -149,7 +146,11 @@ func (a *app) continuePIN() {
 	a.pin = ""
 	generation := a.generation
 	a.run("pin-message", func() error {
-		secret, err := await(store.Call("unlock", pin))
+		fingerprint, _ := await(platform.Call("browserFingerprint"))
+		if generation != a.generation {
+			return nil
+		}
+		secret, err := await(store.Call("unlock", pin, a.profileID(), fingerprint))
 		if generation != a.generation {
 			store.Call("lock")
 			return nil
@@ -286,7 +287,7 @@ func openItems(record, key js.Value) ([]item, error) {
 	if !expiries.IsUndefined() {
 		for i := range items {
 			entry := &items[i]
-			expiry := expiries.Get(entry.Tier + "/" + entry.ID)
+			expiry := expiries.Get(entry.storageKey())
 			if !expiry.IsUndefined() {
 				entry.Expires = int64(expiry.Get("expires").Float())
 				entry.ExpiryTier = expiry.Get("tier").String()
@@ -305,7 +306,7 @@ func (a *app) enter(s *session) {
 	node("session-actions").Set("hidden", false)
 	node("storage-left").Set("textContent", storageUnavailable)
 	a.refreshStorage(a.active, false)
-	node("saved").Call("focus", map[string]any{"preventScroll": true})
+	node("composer-region").Call("focus", map[string]any{"preventScroll": true})
 	a.render()
 	a.touch()
 	if err := a.cleanupExpiryUploads(s); err != nil && s == a.active {

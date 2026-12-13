@@ -7,6 +7,12 @@ export interface ActivityVisit {
   location: string;
 }
 
+export interface ActivityDevice {
+  os?: string;
+  deviceType?: 'desktop' | 'phone' | 'tablet';
+}
+
 export type ActivityEvent = ActivityVisit & { time: number } & (
-  { outcome: LoginOutcome; item?: never; thisDevice?: boolean | null } | { item: string; outcome?: never; thisDevice?: never }
+  (ActivityDevice & { outcome: LoginOutcome; repeats?: number; item?: never; thisDevice?: boolean | null; deviceGroup?: string | null; fingerprintGroup?: string | null }) |
+  { item: string; outcome?: never; thisDevice?: never; deviceGroup?: never; fingerprintGroup?: never }
 );

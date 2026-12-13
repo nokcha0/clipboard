@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { test } from 'node:test';
 import {
-  createSalt, createVaultSecret, deriveVaultKey, importVaultSecret,
+  createSalt, deriveVaultKey, importVaultSecret,
   InvalidCredentials, openVault, sealVault,
 } from '../src/crypto.ts';
-import { compressedBlob, encryptedSize, openAttachment, prepareAttachment, readAttachment, sealAttachment } from '../src/attachments.ts';
+import { compressedBlob, encryptedSize, prepareAttachment, readAttachment } from '../src/attachments.ts';
 import { MAX_ATTACHMENT_BYTES, MAX_ENCRYPTED_ATTACHMENT_BYTES, MAX_PART, MAX_READ_ATTACHMENT_BYTES, PART_BYTES } from '../src/transfer.ts';
 
 test('the content key opens only its own salt and revision', async () => {
-  const secret = await importVaultSecret(createVaultSecret());
+  const secret = await importVaultSecret(`clip1_${randomBytes(32).toString('base64url')}`);
   const salt = createSalt();
   const key = await deriveVaultKey(secret, salt);
   const items = [{ title: '<private name>', text: ' private text\n', data: 'AAECAw==' }];
@@ -17,7 +18,7 @@ test('the content key opens only its own salt and revision', async () => {
   assert.doesNotMatch(JSON.stringify(payload), /private name|private text|AAECAw/);
   assert.notEqual((await sealVault(items, key, salt, 1)).iv, payload.iv);
 
-  const wrongSecret = await importVaultSecret(createVaultSecret());
+  const wrongSecret = await importVaultSecret(`clip1_${randomBytes(32).toString('base64url')}`);
   const wrongKey = await deriveVaultKey(wrongSecret, salt);
   await assert.rejects(openVault({ payload, revision: 1 }, wrongKey), InvalidCredentials);
   const wrongSalt = await deriveVaultKey(secret, createSalt());
@@ -28,15 +29,21 @@ test('the content key opens only its own salt and revision', async () => {
 test('attachments use independent authenticated chunks and reject changed IDs or incomplete downloads', async () => {
   const id = 'test-id';
   const plaintext = new Blob([new Uint8Array(4 * 1024 * 1024).fill(10), 'last chunk']);
-  const { key, blob } = await sealAttachment(plaintext, id);
+  const { key, parts } = await prepareAttachment(plaintext, id);
+  const { value: blob } = await parts.next();
+  assert.ok(blob);
   const descriptor = { id, size: plaintext.size, assetKey: key };
   assert.equal(blob.size, encryptedSize(plaintext.size));
   assert.equal(blob.size, plaintext.size + 32);
-  assert.deepEqual(await (await openAttachment(blob, descriptor)).arrayBuffer(), await plaintext.arrayBuffer());
-  await assert.rejects(openAttachment(blob, { ...descriptor, id: 'different-id' }));
-  await assert.rejects(openAttachment(blob.slice(0, -1), descriptor), /incomplete/);
-  const empty = await sealAttachment(new Blob(), id);
-  assert.equal((await openAttachment(empty.blob, { id, size: 0, assetKey: empty.key })).size, 0);
+  const get = async () => new Response(blob);
+  assert.deepEqual(await (await readAttachment(descriptor, get)).arrayBuffer(), await plaintext.arrayBuffer());
+  await assert.rejects(readAttachment({ ...descriptor, id: 'different-id' }, get));
+  await assert.rejects(readAttachment(descriptor, async () => new Response(blob.slice(0, -1))), /incomplete/);
+  const empty = await prepareAttachment(new Blob(), id);
+  const { value: emptyPart } = await empty.parts.next();
+  assert.ok(emptyPart);
+  const opened = await readAttachment({ id, size: 0, assetKey: empty.key }, async () => new Response(emptyPart));
+  assert.equal(opened.size, 0);
 });
 
 test('transport splits encrypted data and caps new uploads without rejecting legacy sizes', async () => {
@@ -62,11 +69,14 @@ test('optional compression preserves original bytes and discards results that do
   const compressed = await compressedBlob(original, () => {});
   assert.ok(compressed.size < original.size);
   const id = 'compressed-test';
-  const { key, blob } = await sealAttachment(compressed, id);
+  const { key, parts } = await prepareAttachment(compressed, id);
+  const { value: blob } = await parts.next();
+  assert.ok(blob);
   const descriptor = { id, size: compressed.size, assetKey: key, originalSize: original.size };
-  const opened = await openAttachment(blob, descriptor);
+  const get = async () => new Response(blob);
+  const opened = await readAttachment(descriptor, get);
   assert.equal(await opened.text(), await original.text());
-  await assert.rejects(openAttachment(blob, { ...descriptor, originalSize: original.size - 1 }), /compressed attachment size/);
+  await assert.rejects(readAttachment({ ...descriptor, originalSize: original.size - 1 }, get), /compressed attachment size/);
   const tiny = new Blob(['a']);
   assert.equal(await compressedBlob(tiny, () => {}), tiny);
 });

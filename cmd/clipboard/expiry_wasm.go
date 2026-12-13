@@ -35,7 +35,7 @@ func (a *app) bindExpiry() {
 			}
 			dialog.Call("close")
 			node("saved").Call("focus", map[string]any{"preventScroll": true})
-			message("vault-message", "Expiry updated.", false)
+			toastMessage("vault-message", "Expiry updated.", false)
 			return nil
 		})
 	})
